@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // One frame of the morph between two layouts (spec 3.9). Sites and power weights are interpolated and
 // the cells, hearts and crowns are recomputed from them, so every frame is a real partition with real

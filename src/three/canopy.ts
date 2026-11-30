@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // createCanopy: the vanilla renderer. Orthographic turntable, render on demand, DOM labels on reserved
 // discs, picking without raycasts, and an outline tree for assistive technology.

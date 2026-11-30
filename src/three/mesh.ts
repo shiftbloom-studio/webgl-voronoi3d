@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // Buffers for one canopy: crowns, hearts, plates and skirts as one flat-shaded mesh, facet lines,
 // instanced leaves, the ground and the trunks. Plan (x, y) is world (x, z); height is world y.

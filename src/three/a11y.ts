@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // A real DOM tree that mirrors the canopy (regions > topics > nodes), with WAI-ARIA tree keys and a
 // roving tabindex. The canvas is aria-hidden; this tree is what assistive technology reads and drives.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // The promise of the package: whatever the data and the permitted view, nothing hides anything else.
 

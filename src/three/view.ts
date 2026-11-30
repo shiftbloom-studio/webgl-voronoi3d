@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // The turntable: view state, where a world point lands on screen, and where a screen point meets the canopy plane.
 

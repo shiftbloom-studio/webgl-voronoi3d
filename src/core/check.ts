@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // Checks every guarantee of a layout over a sweep of permitted camera views. Ships in the package so
 // consumers can assert it in their own tests: an empty list means nothing can hide anything else.
