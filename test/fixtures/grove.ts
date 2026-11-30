@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // A seeded, made-up memory for the layout tests: regions of very different sizes, some with many
 // topics, some with none. No real content.

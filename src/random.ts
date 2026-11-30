@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 /** Deterministic random numbers (mulberry32). */
 export function seeded(seed: number): () => number {

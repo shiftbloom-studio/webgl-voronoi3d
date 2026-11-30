@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // Plane geometry for the canopy. Plan coordinates are 2D [x, y]; in the scene x stays x,
 // plan y becomes world z, height is world y. All polygons are convex and counter-clockwise.

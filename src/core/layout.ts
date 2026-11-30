@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // Regions and nodes in, canopy out: cells, hearts, tufts, crowns, leaf positions and label sizes.
 // Deterministic: the same input gives the same layout; ties are broken by id.

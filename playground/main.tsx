@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // Playground with the seeded sample grove. ?vanilla=1 mounts createCanopy directly instead of the React component.
 

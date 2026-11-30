@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 

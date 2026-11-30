@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // <Voronoi3D>: a thin React wrapper over createCanopy. Every stateful prop works controlled
 // (pass the value and its onChange) or uncontrolled (pass a default, or nothing).

@@ -95,4 +95,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Security reports: [SECURITY.md](SECURITY
 
 ## License
 
-[AGPL-3.0-or-later](LICENSE) © shiftbloom studio
+[MIT](LICENSE) © shiftbloom studio

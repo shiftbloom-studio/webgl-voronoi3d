@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // Splits a graph into territories: groups of nodes that belong together.
 // Louvain community detection on the links, then a clean-up pass so the result
