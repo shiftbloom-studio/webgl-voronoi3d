@@ -156,3 +156,22 @@ test("the d key toggles the depth dial", async ({ page }) => {
   await page.keyboard.press("d");
   await expect(page.getByRole("slider", { name: "Depth" })).toHaveValue("0");
 });
+
+test("the time dial hides what has not grown yet, without moving anything", async ({ page }, info) => {
+  const polys = () => page.evaluate(() => JSON.stringify(window.__canopy!.layout!.regions.map((r) => r.poly)));
+  const before = await polys();
+  await page.getByRole("slider", { name: "Time" }).fill("0.2");
+  // Nothing moves while scrubbing: the layout is the same.
+  expect(await polys()).toBe(before);
+  const late = await page.evaluate(() => {
+    const n = window.__data!.nodes.find((x) => (x.t ?? 0) > 0.6 && x.state !== "fallen" && x.region.startsWith("library"))!;
+    const at = (window.__canopy as unknown as { screenOf(id: string): { x: number; y: number } | null }).screenOf(n.id)!;
+    return { label: n.label!, at };
+  });
+  await page.mouse.click(late.at.x, late.at.y);
+  // A leaf that has not grown yet cannot be picked: the click lands on its tuft (the lens), not on the note.
+  await expect.poll(() => page.evaluate(() => window.__canopy!.layout?.focus)).toBe("library");
+  await expect(page.locator("[aria-live]")).not.toContainText(late.label);
+  await info.attach("time 0.2", { body: await page.screenshot(), contentType: "image/png" });
+  expect(await violations(page)).toEqual([]);
+});

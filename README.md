@@ -2,7 +2,7 @@
 
 Explore large graphs as named 3D Voronoi territories in WebGL. Related nodes gather into territories, each territory gets a name and a cell, and no cell or label is ever hidden behind another.
 
-> Early development. The core layout engine, the three.js renderer, the React component, the lens morph and the rhizome layer are in; the time dial follows.
+> Early development. The core layout engine, the three.js renderer, the React component, the lens morph, the rhizome layer and the time dial are in.
 
 ## Install
 
@@ -81,8 +81,10 @@ Opening or leaving the lens, and a new search, morph the canopy: cells and crown
 
 Pass `hubs` (things several regions share, `{ id, label, weight?, regions }`) and `links` (`{ source, target }` between node or hub ids). `routeRhizome` places each hub on a junction of the corridors between regions and routes its runners along those corridors, so the network is planar and shared stretches bundle into one thicker strand; hubs that find no free junction are listed in `dropped`. The depth dial (`depth` 0 to 1, `d` on the canvas) fades the canopy and brings up the footprints, the runners and the hub names; below the middle titles move to the trunk bases. Hub names go through a greedy solver and stay hidden rather than overlap anything. Selecting a node draws its links as routes: down its branch and trunk, along the corridors, up the other trunk.
 
+Nodes with `state: "fallen"` (replaced, superseded) lie flat on the ground inside their region's footprint, as leaf litter; below ground they stay solid and can be picked. The time dial (`time`) hides every node whose `t` is above the cut. The layout does not change with it, so nothing moves while scrubbing.
+
 ```tsx
-<Voronoi3D regions={regions} nodes={nodes} hubs={hubs} links={links} depth={depth} onDepthChange={setDepth} />
+<Voronoi3D regions={regions} nodes={nodes} hubs={hubs} links={links} depth={depth} onDepthChange={setDepth} time={time} />
 <input type="range" min={0} max={1} step={0.01} value={depth} onChange={(e) => setDepth(+e.target.value)} aria-label="Depth" />
 ```
 

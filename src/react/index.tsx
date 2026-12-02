@@ -41,6 +41,8 @@ export interface Voronoi3DProps {
   depth?: number;
   defaultDepth?: number;
   onDepthChange?: (depth: number) => void;
+  /** Time dial: nodes with `t` above it are not grown yet; null shows all. Bind your own range input to it. */
+  time?: number | null;
   view?: Partial<View>;
   defaultView?: Partial<View>;
   onViewChange?: (view: View) => void;
@@ -76,6 +78,7 @@ export function Voronoi3D(props: Voronoi3DProps) {
       focus: p.focus !== undefined ? p.focus : (p.defaultFocus ?? null),
       highlight: p.highlight ?? null,
       depth: p.depth ?? p.defaultDepth ?? 0,
+      time: p.time ?? null,
       view: p.view ?? p.defaultView,
       inset: p.inset,
       theme: p.theme,
@@ -105,6 +108,7 @@ export function Voronoi3D(props: Voronoi3DProps) {
       hubs: props.hubs,
       links: props.links,
       highlight: props.highlight ?? null,
+      time: props.time ?? null,
       inset: props.inset,
       theme: props.theme,
       strings: props.strings,
