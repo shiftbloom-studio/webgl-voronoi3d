@@ -14,6 +14,10 @@ export interface Theme {
   runner: string;
   trunk: string;
   ground: string;
+  /** Region footprints on the ground. */
+  footprint: string;
+  /** Hubs seen from above, through the gaps (they turn to ink below ground). */
+  hubFaint: string;
   /** Default leaf colour for nodes without `color`. */
   leaf: string;
   /** CSS font shorthand per label role, e.g. "600 14px 'General Sans', sans-serif". */
@@ -32,6 +36,8 @@ export interface Strings {
   /** Label of the group region that collects small regions on narrow viewports. */
   more: (n: number) => string;
   overview: string;
+  /** Spoken when a hub is selected. */
+  hubSummary: (label: string, regions: number) => string;
 }
 
 export const DEFAULT_THEME: Theme = {
@@ -45,6 +51,8 @@ export const DEFAULT_THEME: Theme = {
   runner: "#C81040",
   trunk: "#3A2D32",
   ground: "#EFE7E2",
+  footprint: "#E7DDD7",
+  hubFaint: "#C9B7B3",
   leaf: "#FF8FAB",
   fonts: {
     title: "600 14px 'General Sans', system-ui, sans-serif",
@@ -62,6 +70,7 @@ export const DEFAULT_STRINGS: Strings = {
   hits: (n) => `${n} ${n === 1 ? "hit" : "hits"}`,
   more: (n) => `${n} more`,
   overview: "Overview",
+  hubSummary: (label, regions) => `${label}, shared by ${regions} ${regions === 1 ? "region" : "regions"}`,
 };
 
 export function resolveTheme(t?: Partial<Theme>): Theme {
