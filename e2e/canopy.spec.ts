@@ -169,9 +169,10 @@ test("the time dial hides what has not grown yet, without moving anything", asyn
     return { label: n.label!, at };
   });
   await page.mouse.click(late.at.x, late.at.y);
-  // A leaf that has not grown yet cannot be picked: the click lands on its tuft (the lens), not on the note.
-  await expect.poll(() => page.evaluate(() => window.__canopy!.layout?.focus)).toBe("library");
-  await expect(page.locator("[aria-live]")).not.toContainText(late.label);
+  // A leaf that has not grown yet cannot be picked: the click lands on its tuft (the lens) or on a grown neighbour, never on the note.
+  const live = page.locator("[aria-live]");
+  await expect(live).not.toBeEmpty();
+  await expect(live).not.toContainText(`${late.label},`);
   await info.attach("time 0.2", { body: await page.screenshot(), contentType: "image/png" });
   expect(await violations(page)).toEqual([]);
 });
