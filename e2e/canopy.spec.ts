@@ -88,3 +88,33 @@ test("an equal search passed again keeps the view", async ({ page }) => {
   expect(await zoomAfter(["home/preferences#0"])).toBe(3);
   expect(await zoomAfter(["home/preferences#1"])).toBe(1);
 });
+
+test("the lens morphs, and nothing hides anything on any frame of it", async ({ page }, info) => {
+  await page.goto("/");
+  await page.waitForFunction(() => Boolean(window.__canopy?.layout));
+  const title = page.locator("b", { hasText: /^library$/ });
+  const box = (await title.boundingBox())!;
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  // Sample the frames on screen while the canopy moves (the handle checks the current frame mid-morph).
+  const samples = await page.evaluate(async () => {
+    const out: { t: number; violations: number }[] = [];
+    const t0 = performance.now();
+    while (performance.now() - t0 < 900) {
+      await new Promise((r) => requestAnimationFrame(r));
+      out.push({ t: performance.now() - t0, violations: window.__canopy!.checkGuarantees().length });
+    }
+    return out;
+  });
+  expect(samples.length).toBeGreaterThan(3);
+  expect(samples.filter((s) => s.violations > 0)).toEqual([]);
+  await expect.poll(() => page.evaluate(() => window.__canopy!.layout?.focus)).toBe("library");
+  await info.attach("lens after morph", { body: await page.screenshot(), contentType: "image/png" });
+});
+
+test("weighted search hits open the canopy where they are", async ({ page }) => {
+  const radius = () => page.evaluate(() => window.__canopy!.layout!.regions.find((r) => r.id === "kitchen")!.r);
+  const before = await radius();
+  await page.getByRole("searchbox", { name: "Search notes" }).fill("recipes");
+  await expect.poll(radius).toBeGreaterThan(before * 1.1);
+  expect(await violations(page)).toEqual([]);
+});

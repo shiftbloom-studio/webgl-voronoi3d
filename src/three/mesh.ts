@@ -4,7 +4,7 @@
 // instanced leaves, the ground and the trunks. Plan (x, y) is world (x, z); height is world y.
 
 import * as THREE from "three";
-import type { Vec2 } from "../core/geometry.js";
+import { type Vec2, incircle } from "../core/geometry.js";
 import type { CanopyFrame } from "../core/morph.js";
 import type { CanopyLayout, LeafLayout, NodeInput, Params } from "../core/types.js";
 import type { Theme } from "./theme.js";
@@ -75,6 +75,13 @@ export function crownBuffers(frame: CanopyFrame, p: Params, theme: Theme, reuse?
     ),
     lines: new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: theme.ink, transparent: true, opacity: 0.16 })),
   };
+  if (reuse) {
+    // New geometry per frame: dispose frees the old GPU buffers, which replacing attributes alone would leak.
+    out.mesh.geometry.dispose();
+    out.mesh.geometry = new THREE.BufferGeometry();
+    out.lines.geometry.dispose();
+    out.lines.geometry = new THREE.BufferGeometry();
+  }
   out.mesh.geometry.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
   out.mesh.geometry.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
   out.mesh.geometry.computeVertexNormals();
@@ -169,20 +176,20 @@ export function leafBuffers(layout: CanopyLayout, nodes: Map<string, NodeInput>,
   return { meshes, refs };
 }
 
-/** The ground disc and the trunks: one stick from the ground to a fork, one from the fork to each tuft and the heart. */
-export function groundBuffers(layout: CanopyLayout, theme: Theme): THREE.Group {
-  const p = layout.params;
-  const group = new THREE.Group();
+export interface GroundBuffers {
+  group: THREE.Group;
+  trunks: THREE.InstancedMesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
+}
+
+/** Trunk sticks of a frame: one from the ground to a fork per region, one from the fork to each tuft and the heart. */
+function sticksOf(frame: CanopyFrame, p: Params): [THREE.Vector3, THREE.Vector3, number][] {
   const groundY = -p.trunk;
-  const ground = new THREE.Mesh(new THREE.CircleGeometry(p.bedRadius, 96), new THREE.MeshBasicMaterial({ color: theme.ground }));
-  ground.rotation.x = -Math.PI / 2;
-  ground.position.y = groundY;
-  group.add(ground);
   const sticks: [THREE.Vector3, THREE.Vector3, number][] = [];
-  const tuftById = new Map(layout.tufts.map((t) => [t.id, t]));
-  for (const r of layout.regions) {
-    const base = new THREE.Vector3(r.c[0], groundY, r.c[1]);
-    const fork = new THREE.Vector3(r.c[0], groundY + p.trunk * 0.5, r.c[1]);
+  const tuftById = new Map(frame.tufts.map((t) => [t.id, t]));
+  for (const r of frame.regions) {
+    const c = incircle(r.poly).c;
+    const base = new THREE.Vector3(c[0], groundY, c[1]);
+    const fork = new THREE.Vector3(c[0], groundY + p.trunk * 0.5, c[1]);
     sticks.push([base, fork, 0.95]);
     for (const id of r.tufts) {
       const t = tuftById.get(id);
@@ -190,21 +197,44 @@ export function groundBuffers(layout: CanopyLayout, theme: Theme): THREE.Group {
     }
     sticks.push([fork, new THREE.Vector3(r.heart.c[0], -p.skirt, r.heart.c[1]), 0.4]);
   }
-  const trunks = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.75, 1, 1, 7, 1, true), new THREE.MeshBasicMaterial({ color: theme.trunk }), Math.max(1, sticks.length));
+  return sticks;
+}
+
+/** The ground disc and the trunks. `capacity` reserves trunk instances for frames with more sticks (a morph). */
+export function groundBuffers(frame: CanopyFrame, p: Params, theme: Theme, capacity = 0): GroundBuffers {
+  const group = new THREE.Group();
+  const ground = new THREE.Mesh(new THREE.CircleGeometry(p.bedRadius, 96), new THREE.MeshBasicMaterial({ color: theme.ground }));
+  ground.rotation.x = -Math.PI / 2;
+  ground.position.y = -p.trunk;
+  group.add(ground);
+  const sticks = sticksOf(frame, p);
+  const trunks = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.75, 1, 1, 7, 1, true), new THREE.MeshBasicMaterial({ color: theme.trunk }), Math.max(1, sticks.length, capacity));
+  trunks.frustumCulled = false;
+  group.add(trunks);
+  placeSticks(trunks, sticks);
+  return { group, trunks };
+}
+
+/** Moves the trunks to a frame (one step of a morph). Sticks beyond the reserved capacity are left out. */
+export function placeTrunks(trunks: GroundBuffers["trunks"], frame: CanopyFrame, p: Params) {
+  placeSticks(trunks, sticksOf(frame, p));
+}
+
+function placeSticks(trunks: GroundBuffers["trunks"], sticks: [THREE.Vector3, THREE.Vector3, number][]) {
   const m = new THREE.Matrix4();
   const q = new THREE.Quaternion();
   const yAxis = new THREE.Vector3(0, 1, 0);
-  sticks.forEach(([a, b, r], i) => {
+  const n = Math.min(sticks.length, trunks.instanceMatrix.count);
+  for (let i = 0; i < n; i++) {
+    const [a, b, r] = sticks[i]!;
     const dir = b.clone().sub(a);
     const len = dir.length();
     q.setFromUnitVectors(yAxis, dir.normalize());
     m.compose(a.clone().add(b).multiplyScalar(0.5), q, new THREE.Vector3(r, len, r));
     trunks.setMatrixAt(i, m);
-  });
-  trunks.count = sticks.length;
-  trunks.frustumCulled = false;
-  group.add(trunks);
-  return group;
+  }
+  trunks.count = n;
+  trunks.instanceMatrix.needsUpdate = true;
 }
 
 export function disposeObject(o: THREE.Object3D) {

@@ -2,7 +2,7 @@
 
 Explore large graphs as named 3D Voronoi territories in WebGL. Related nodes gather into territories, each territory gets a name and a cell, and no cell or label is ever hidden behind another.
 
-> Early development. The core layout engine, the three.js renderer and the React component are in; the lens morph, the rhizome layer and the time dial follow.
+> Early development. The core layout engine, the three.js renderer, the React component and the lens morph are in; the rhizome layer and the time dial follow.
 
 ## Install
 
@@ -74,6 +74,8 @@ import { Voronoi3D } from "@shiftbloom-studio/webgl-voronoi3d/react";
   ref={handle} // { flyTo, resetView, setView, checkGuarantees, layout, view }
 />;
 ```
+
+Opening or leaving the lens, and a new search, morph the canopy: cells and crowns move through valid frames (600 ms; a jump with reduced motion), leaves shrink away and regrow at their new slots. Pass `highlight` as a `Map` of node id to weight and the regions with hits grow (`searchBoost`, no region beyond 40 % of the shares); a `Set` only dims.
 
 The component fills its parent. Every stateful prop works controlled (value plus callback) or uncontrolled (`defaultFocus`, `defaultSelected`, `defaultView`). Keep `regions` and `nodes` referentially stable (for example with `useMemo`); a new array means a new layout. Peer dependencies: `react >= 19` and `three >= 0.170`.
 
