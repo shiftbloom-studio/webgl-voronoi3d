@@ -1,17 +1,25 @@
 // SPDX-License-Identifier: MIT
 //
-// A real DOM tree that mirrors the canopy (regions > topics > nodes), with WAI-ARIA tree keys and a
-// roving tabindex. The canvas is aria-hidden; this tree is what assistive technology reads and drives.
+// A real DOM tree that mirrors the canopy (regions > topics > nodes, then the hubs below ground), with WAI-ARIA
+// tree keys and a roving tabindex. The canvas is aria-hidden; this tree is what assistive technology reads and drives.
 
-import type { CanopyLayout, NodeInput } from "../core/types.js";
+import type { CanopyLayout, HubInput, NodeInput } from "../core/types.js";
 
-export type TreeItem = { type: "region"; id: string } | { type: "topic"; id: string; region: string } | { type: "node"; id: string; region: string; tuft: string };
+export type TreeItem =
+  | { type: "region"; id: string }
+  | { type: "topic"; id: string; region: string }
+  | { type: "node"; id: string; region: string; tuft: string }
+  | { type: "below"; id: "" }
+  | { type: "hub"; id: string };
 
 export interface TreeOptions {
   label: string;
   onMove: (item: TreeItem) => void;
   onActivate: (item: TreeItem) => void;
   onEscape: () => void;
+  /** Name of the group that holds the hubs below ground. */
+  belowLabel: string;
+  hubText: (hub: HubInput) => string;
 }
 
 const HIDDEN = "position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0";
@@ -20,6 +28,7 @@ export class OutlineTree {
   readonly el: HTMLUListElement;
   private layout: CanopyLayout | null = null;
   private nodes = new Map<string, NodeInput>();
+  private hubs: readonly HubInput[] = [];
   private expanded = new Set<string>();
   private current: string | null = null;
 
@@ -34,7 +43,7 @@ export class OutlineTree {
       if (!li) return;
       this.focusItem(li);
       const item = this.itemOf(li);
-      if (item.type !== "node") this.toggle(li);
+      if (li.hasAttribute("aria-expanded")) this.toggle(li);
       this.opts.onActivate(item);
     });
   }
@@ -43,14 +52,16 @@ export class OutlineTree {
     this.el.style.cssText = visible ? style : HIDDEN;
   }
 
-  update(layout: CanopyLayout, nodes: Map<string, NodeInput>) {
+  update(layout: CanopyLayout, nodes: Map<string, NodeInput>, hubs: readonly HubInput[] = []) {
     this.layout = layout;
     this.nodes = nodes;
+    this.hubs = hubs;
     const keep = this.current;
     // A new layout rebuilds the items; keyboard focus stays on the same item.
     const hadFocus = this.el.contains(document.activeElement);
     this.el.textContent = "";
     for (const r of layout.regions) this.el.appendChild(this.regionItem(r.id));
+    if (hubs.length) this.el.appendChild(this.item("below:", 1, `${this.opts.belowLabel}, ${hubs.length}`, true));
     const first = this.el.querySelector<HTMLLIElement>("[role=treeitem]");
     const again = keep ? this.find(keep) : null;
     (again ?? first)?.setAttribute("tabindex", "0");
@@ -60,7 +71,8 @@ export class OutlineTree {
 
   /** Moves the tree's focus marker to an item (without taking DOM focus), expanding its ancestors. */
   reveal(item: TreeItem) {
-    if (item.type !== "region") this.expand(this.find(`region:${item.region}`));
+    if (item.type === "hub") this.expand(this.find("below:"));
+    else if (item.type === "topic" || item.type === "node") this.expand(this.find(`region:${item.region}`));
     if (item.type === "node") {
       const topic = this.find(`topic:${item.tuft}`);
       if (topic) this.expand(topic);
@@ -96,7 +108,9 @@ export class OutlineTree {
     const key = li.dataset.key!;
     const group = document.createElement("ul");
     group.setAttribute("role", "group");
-    if (key.startsWith("region:")) {
+    if (key === "below:") {
+      for (const h of this.hubs) group.appendChild(this.item(`hub:${h.id}`, 2, this.opts.hubText(h), false));
+    } else if (key.startsWith("region:")) {
       const r = layout.regions.find((x) => `region:${x.id}` === key);
       if (!r) return;
       for (const tid of r.tufts) {
@@ -160,6 +174,8 @@ export class OutlineTree {
     const id = key.slice(key.indexOf(":") + 1);
     const layout = this.layout!;
     if (key.startsWith("region:")) return { type: "region", id };
+    if (key === "below:") return { type: "below", id: "" };
+    if (key.startsWith("hub:")) return { type: "hub", id };
     if (key.startsWith("topic:")) return { type: "topic", id, region: layout.tufts.find((t) => t.id === id)?.region ?? "" };
     const tuft = layout.tufts.find((t) => t.leaves.some((l) => l.node === id));
     return { type: "node", id, region: tuft?.region ?? "", tuft: tuft?.id ?? "" };
