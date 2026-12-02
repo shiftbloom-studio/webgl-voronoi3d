@@ -667,6 +667,8 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     const g = -layout.params.trunk + 0.35;
     const lines: [number, number, number][][] = [];
     for (const other of (neighbours.get(selected) ?? []).slice(0, 40)) {
+      // A leaf the time dial has not grown yet has no route either.
+      if (!grown(nodes.get(other))) continue;
       const to = wayDown(other);
       if (!to) continue;
       if (to.region === from.region) {
@@ -802,9 +804,15 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     paintLeaves();
   }
 
+  /** A fallen leaf lies under the canopy: selecting one takes the view below ground, so nothing selected is hidden. */
+  function uncover(id: string | null) {
+    if (id && nodes.get(id)?.state === "fallen" && depthTarget <= 0.5) setDepth(1);
+  }
+
   function select(id: string | null) {
     selected = id;
     treeItem = null;
+    uncover(id);
     opts.onSelect?.(id ? { type: "node", id } : null);
     buildRoutes();
     if (id) {
@@ -1130,6 +1138,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
       if ("time" in next && (next.time ?? null) !== time) {
         time = next.time ?? null;
         if (selected && nodes.has(selected) && !grown(nodes.get(selected))) select(null);
+        else buildRoutes();
         paintLeaves();
       }
       if ("depth" in next && next.depth !== undefined && clamp01(next.depth) !== depthTarget) {
@@ -1164,6 +1173,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
       if (focusMoved) setTarget(lensView());
       if ("selected" in next && (next.selected ?? null) !== selected) {
         selected = next.selected ?? null;
+        uncover(selected);
         buildRoutes();
         paintLeaves();
       }

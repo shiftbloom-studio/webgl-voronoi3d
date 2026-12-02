@@ -189,3 +189,19 @@ test("the outline tree lists the hubs below ground and takes the view down to on
   await expect(page.locator("[aria-live]")).toContainText(/shared by \d+ regions?/);
   await expect(page.getByRole("slider", { name: "Depth" })).toHaveValue("1");
 });
+
+test("selecting a fallen leaf takes the view below ground, where it lies", async ({ page }) => {
+  await page.goto("/?motion=0");
+  await page.waitForFunction(() => Boolean(window.__canopy?.layout));
+  const fallen = await page.evaluate(() => {
+    const layout = window.__canopy!.layout!;
+    const n = window.__data!.nodes.find((x) => x.state === "fallen" && layout.tufts.some((t) => t.label && t.leaves.some((l) => l.node === x.id)))!;
+    const t = layout.tufts.find((x) => x.leaves.some((l) => l.node === n.id))!;
+    return { id: n.id, label: n.label!, region: t.region, tuft: t.id };
+  });
+  await page.locator(`[data-key="region:${fallen.region}"] > span`).dispatchEvent("click");
+  await page.locator(`[data-key="topic:${fallen.tuft}"] > span`).dispatchEvent("click");
+  await page.locator(`[data-key="node:${fallen.id}"] > span`).dispatchEvent("click");
+  await expect(page.locator("[aria-live]")).toContainText(`${fallen.label},`);
+  await expect(page.getByRole("slider", { name: "Depth" })).toHaveValue("1");
+});
