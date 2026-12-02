@@ -147,9 +147,15 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     },
     onActivate: (item) => {
       if (item.type === "node") select(item.id);
-      else setFocus(item.type === "region" ? item.id : item.region);
+      else if (item.type === "hub") {
+        // Hubs live below ground: take the view down so the chosen one shows.
+        if (depthTarget < 0.5) setDepth(1);
+        selectHub(item.id);
+      } else if (item.type !== "below") setFocus(item.type === "region" ? item.id : item.region);
     },
     onEscape: () => escape(),
+    belowLabel: strings.belowGround,
+    hubText: (h) => strings.hubSummary(h.label, h.regions.length),
   });
   root.appendChild(tree.el);
   tree.shows = (id) => grown(nodes.get(id));
@@ -332,8 +338,18 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     if (old && world) for (const m of Object.values(old.meshes)) world.add(m);
     if (leaves) for (const m of Object.values(leaves.meshes)) m.visible = false;
     shown = frameOf(from);
+    showBelow(false);
     paintLeaves();
     schedule();
+  }
+
+  /**
+   * The rhizome and the routes are laid along the target layout's corridors and trunks. While the cells are
+   * still moving those would cut across them, so they wait for the morph to settle, like the leaves.
+   */
+  function showBelow(on: boolean) {
+    if (under) under.group.visible = on;
+    if (routes) routes.visible = on;
   }
 
   /** One step of the morph: cells, crowns and trunks follow the eased frame; leaves shrink, then regrow. */
@@ -364,6 +380,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     if (leaves) for (const m of Object.values(leaves.meshes)) m.visible = true;
     morph = null;
     shown = null;
+    showBelow(true);
   }
 
   function disposeLeaves(set: LeafBuffers) {
@@ -396,7 +413,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     buildLabels();
     // New labels start in place, not stacked at the corner until the next frame.
     placeLabels(currentProjection());
-    tree.update(layout, nodes);
+    tree.update(layout, nodes, opts.hubs ?? []);
     paintLeaves();
     schedule();
   }
@@ -663,6 +680,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     }
     if (!lines.length) return;
     routes = routeBuffers(lines, theme.accent);
+    routes.visible = !morph;
     world.add(routes);
     applyDepth();
   }
@@ -684,7 +702,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     return t ? { type: "node", id, region: t.region, tuft: t.id } : null;
   }
 
-  function outline(item: TreeItem | { type: "hub"; id: string }, pr: Projection): Vec2[] | null {
+  function outline(item: TreeItem, pr: Projection): Vec2[] | null {
     if (!layout) return null;
     if (item.type === "hub") {
       const h = under?.hubs.find((x) => x.id === item.id);
@@ -694,6 +712,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
       return Array.from({ length: 24 }, (_, i): Vec2 => [x + r * Math.cos((i / 24) * Math.PI * 2), y + r * Math.sin((i / 24) * Math.PI * 2)]);
     }
     if (item.type === "region") return layout.regions.find((r) => r.id === item.id)?.poly.map((q) => toScreen(pr, q[0], 0, q[1])) ?? null;
+    if (item.type === "below") return null;
     if (item.type === "topic") return layout.tufts.find((t) => t.id === item.id)?.poly.map((q) => toScreen(pr, q[0], 0, q[1])) ?? null;
     const t = layout.tufts.find((x) => x.id === item.tuft);
     const lf = t?.leaves.find((l) => l.node === item.id);
@@ -726,7 +745,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
   function pick(sx: number, sy: number, touch: boolean): Pick {
     if (!layout) return null;
     const pr = currentProjection();
-    if (depth > 0.5 && under) {
+    if (depth > 0.5 && under && !morph) {
       // Below ground the hubs come first: nearest dot within the picking radius.
       let best: string | null = null;
       let bestD = Infinity;
@@ -826,6 +845,9 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     if (item.type === "region") {
       const r = layout.regions.find((x) => x.id === item.id);
       if (r) live.textContent = strings.regionSummary(r.label, r.count, r.tufts.length);
+    } else if (item.type === "hub") {
+      const h = opts.hubs?.find((x) => x.id === item.id);
+      if (h) live.textContent = strings.hubSummary(h.label, h.regions.length);
     }
   }
 

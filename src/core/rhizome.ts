@@ -30,7 +30,7 @@ export interface RhizomeLayout {
   strands: Strand[];
   /** From the corridor corner into the region, to its trunk base. */
   roots: (Strand & { region: string })[];
-  /** Hubs that found no free junction or no region: reachable by search and the outline, not drawn. */
+  /** Hubs that found no free junction or no region: listed in the outline tree, not drawn. */
   dropped: string[];
 }
 

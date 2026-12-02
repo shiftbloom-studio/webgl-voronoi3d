@@ -38,6 +38,8 @@ export interface Strings {
   overview: string;
   /** Spoken when a hub is selected. */
   hubSummary: (label: string, regions: number) => string;
+  /** The outline tree's group of hubs below ground. */
+  belowGround: string;
 }
 
 export const DEFAULT_THEME: Theme = {
@@ -71,6 +73,7 @@ export const DEFAULT_STRINGS: Strings = {
   more: (n) => `${n} more`,
   overview: "Overview",
   hubSummary: (label, regions) => `${label}, shared by ${regions} ${regions === 1 ? "region" : "regions"}`,
+  belowGround: "Below ground",
 };
 
 export function resolveTheme(t?: Partial<Theme>): Theme {

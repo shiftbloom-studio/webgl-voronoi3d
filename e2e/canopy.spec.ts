@@ -176,3 +176,16 @@ test("the time dial hides what has not grown yet, without moving anything", asyn
   await info.attach("time 0.2", { body: await page.screenshot(), contentType: "image/png" });
   expect(await violations(page)).toEqual([]);
 });
+
+test("the outline tree lists the hubs below ground and takes the view down to one", async ({ page }) => {
+  await page.goto("/?motion=0");
+  await page.waitForFunction(() => Boolean(window.__canopy?.rhizome));
+  const below = page.getByRole("treeitem", { name: /^Below ground, \d+$/ });
+  await below.focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(below).toHaveAttribute("aria-expanded", "true");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("Enter");
+  await expect(page.locator("[aria-live]")).toContainText(/shared by \d+ regions?/);
+  await expect(page.getByRole("slider", { name: "Depth" })).toHaveValue("1");
+});
