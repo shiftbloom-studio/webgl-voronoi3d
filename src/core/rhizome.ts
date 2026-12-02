@@ -97,7 +97,7 @@ function buildGraph(layout: CanopyLayout) {
     memo.set(from, hit);
     return hit;
   };
-  const corners = layout.regions.map((r) => [...new Set(r.cell.map(key))].sort());
+  const corners = layout.regions.map((r) => [...new Set(r.cell.map(key))].sort((a, b) => Number(a > b) - Number(a < b)));
   /** Path of vertex keys from `to` back to `from` (inclusive), following `prev` of a Dijkstra from `from`. */
   const walk = (from: string, to: string): string[] => {
     const { prev } = dijkstra(from);
