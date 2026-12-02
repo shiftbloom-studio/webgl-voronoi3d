@@ -298,9 +298,12 @@ export function layoutCanopy(input: { regions: RegionInput[]; nodes: NodeInput[]
           ...children.map((c, k) => ({ target: tables[k]! + (rest * childCounts[k]!) / sumC, site: sub ? sub.sites[k + 1]! : ringStart[k]! })),
         ]);
         const heartPoly = insetPoly(sub.cells[0]!, p.gapTuft / 2);
-        let tight = !(heartPoly.length > 0 && incircle(heartPoly).r >= heartNeed);
-        if (tight) heartTarget *= 1.1;
-        if (focused) {
+        const heartHave = heartPoly.length > 0 ? incircle(heartPoly).r : 0;
+        let tight = heartHave < heartNeed;
+        // A heart far short (its tufts are pushing for long topic names in the lens) grows with its deficit,
+        // and the title comes first: tables only grow in rounds where the heart already holds its title.
+        if (tight) heartTarget *= heartHave > 0 ? Math.min(2, Math.max(1.1, (heartNeed / heartHave) ** 2 * 1.06)) : 2;
+        if (focused && !tight) {
           // In the lens every topic name is promised right away, so every table has to hold its disc.
           children.forEach((c, k) => {
             if (!c.label) return;

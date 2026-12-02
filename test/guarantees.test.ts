@@ -96,6 +96,20 @@ describe("lens", () => {
     });
   }
 
+  it("opens the lens on a crowded region with long topic names (the title comes first)", () => {
+    const data = grove(7);
+    // Long names, as territory names joined from two entities are: the tables push hard against the heart.
+    const regions = data.regions.map((r) => (r.parent === "library" ? { ...r, label: `${r.label} · ${r.label}-tools` } : r));
+    const viewport = { width: 1440, height: 900, inset: { top: 92, right: 16, bottom: 16, left: 312 } };
+    const overview = layoutCanopy({ regions, nodes: data.nodes }, viewport, measure);
+    const lens = layoutCanopy({ regions, nodes: data.nodes }, viewport, measure, { focus: "library", previous: overview });
+    const r = (l: typeof lens) => l.regions.find((x) => x.id === "library")!.r;
+    expect(r(lens)).toBeGreaterThan(r(overview) * 1.08);
+    // In the lens the names are promised from zoom 1 (outside it, only from focusZoom).
+    for (const t of lens.tufts.filter((x) => x.region === "library" && x.label)) expect(t.labelZoom).toBeLessThan(lens.params.focusZoom * 0.9);
+    expect(checkGuarantees(lens)).toEqual([]);
+  });
+
   it("keeps regions in place on a warm start", () => {
     const again = layoutCanopy(data, viewport, measure, { previous: overview });
     for (const r of overview.regions) {
