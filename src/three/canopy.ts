@@ -329,8 +329,18 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     if (old && world) for (const m of Object.values(old.meshes)) world.add(m);
     if (leaves) for (const m of Object.values(leaves.meshes)) m.visible = false;
     shown = frameOf(from);
+    showBelow(false);
     paintLeaves();
     schedule();
+  }
+
+  /**
+   * The rhizome and the routes are laid along the target layout's corridors and trunks. While the cells are
+   * still moving those would cut across them, so they wait for the morph to settle, like the leaves.
+   */
+  function showBelow(on: boolean) {
+    if (under) under.group.visible = on;
+    if (routes) routes.visible = on;
   }
 
   /** One step of the morph: cells, crowns and trunks follow the eased frame; leaves shrink, then regrow. */
@@ -361,6 +371,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     if (leaves) for (const m of Object.values(leaves.meshes)) m.visible = true;
     morph = null;
     shown = null;
+    showBelow(true);
   }
 
   function disposeLeaves(set: LeafBuffers) {
@@ -660,6 +671,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     }
     if (!lines.length) return;
     routes = routeBuffers(lines, theme.accent);
+    routes.visible = !morph;
     world.add(routes);
     applyDepth();
   }
@@ -717,7 +729,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
   function pick(sx: number, sy: number, touch: boolean): Pick {
     if (!layout) return null;
     const pr = currentProjection();
-    if (depth > 0.5 && under) {
+    if (depth > 0.5 && under && !morph) {
       // Below ground the hubs come first: nearest dot within the picking radius.
       let best: string | null = null;
       let bestD = Infinity;
