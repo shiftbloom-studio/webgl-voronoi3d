@@ -531,10 +531,22 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     focus = id;
     opts.onFocusChange?.(id);
     relayout(true);
-    // The lens shows its topic names at the overview zoom.
-    setTarget({ zoom: 1, center: [0, 0] });
+    setTarget(lensView());
     const r = id ? layout?.regions.find((x) => x.id === id) : null;
     live.textContent = r ? strings.regionSummary(r.label, r.count, r.tufts.length) : strings.overview;
+  }
+
+  /**
+   * Where the view goes when the lens opens or closes. The lens shows its topic names at once: at the overview
+   * zoom when its tables have room, else zoomed onto the region just as far as the last name needs (at most 1.6x;
+   * beyond that the names keep waiting for the zoom, as everywhere else).
+   */
+  function lensView(): Partial<View> {
+    const r = focus && layout ? layout.regions.find((x) => x.id === focus) : null;
+    if (!r || !layout) return { zoom: 1, center: [0, 0] };
+    const need = Math.max(1, ...layout.tufts.filter((t) => t.region === r.id && t.label && Number.isFinite(t.labelZoom)).map((t) => t.labelZoom));
+    if (need <= 1 || need > 1.6) return { zoom: 1, center: [0, 0] };
+    return viewOn(target, screen, layout.params, r.c[0], 0, r.c[1], need * 1.002);
   }
 
   function announce(item: TreeItem) {
@@ -791,6 +803,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
       let needLayout = false;
       let needBuild = false;
       let animate = false;
+      let focusMoved = false;
       if (next.theme && JSON.stringify(next.theme) !== JSON.stringify(prev.theme)) {
         theme = resolveTheme(opts.theme);
         renderer.setClearColor(theme.paper);
@@ -821,7 +834,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
         focus = next.focus ?? null;
         needLayout = true;
         animate = true;
-        setTarget({ zoom: 1, center: [0, 0] });
+        focusMoved = true;
       }
       // Compared by content: a new Set or Map with the same hits per render must not relayout or reset the view.
       const highlightChanged = "highlight" in next && !sameHighlight(next.highlight ?? null, prev.highlight ?? null);
@@ -833,6 +846,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
         regionNeighbourMap = null;
         relayout(animate);
       } else if (needBuild) paintLeaves();
+      if (focusMoved) setTarget(lensView());
       if ("selected" in next && (next.selected ?? null) !== selected) {
         selected = next.selected ?? null;
         paintLeaves();
