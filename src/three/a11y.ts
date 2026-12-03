@@ -52,6 +52,9 @@ export class OutlineTree {
     this.el.style.cssText = visible ? style : HIDDEN;
   }
 
+  /** Which nodes exist right now (the time dial hides those not grown yet). Read when a group opens. */
+  shows: (id: string) => boolean = () => true;
+
   update(layout: CanopyLayout, nodes: Map<string, NodeInput>, hubs: readonly HubInput[] = []) {
     this.layout = layout;
     this.nodes = nodes;
@@ -116,13 +119,14 @@ export class OutlineTree {
       for (const tid of r.tufts) {
         const t = layout.tufts.find((x) => x.id === tid);
         if (!t) continue;
-        if (t.label) group.appendChild(this.item(`topic:${t.id}`, 2, `${t.label}, ${t.leaves.length}`, true));
-        else for (const lf of t.leaves) group.appendChild(this.item(`node:${lf.node}`, 2, this.nodes.get(lf.node)?.label ?? lf.node, false));
+        const shown = t.leaves.filter((lf) => this.shows(lf.node));
+        if (t.label) group.appendChild(this.item(`topic:${t.id}`, 2, `${t.label}, ${shown.length}`, true));
+        else for (const lf of shown) group.appendChild(this.item(`node:${lf.node}`, 2, this.nodes.get(lf.node)?.label ?? lf.node, false));
       }
     } else {
       const t = layout.tufts.find((x) => `topic:${x.id}` === key);
       if (!t) return;
-      for (const lf of t.leaves) group.appendChild(this.item(`node:${lf.node}`, 3, this.nodes.get(lf.node)?.label ?? lf.node, false));
+      for (const lf of t.leaves.filter((x) => this.shows(x.node))) group.appendChild(this.item(`node:${lf.node}`, 3, this.nodes.get(lf.node)?.label ?? lf.node, false));
     }
     li.appendChild(group);
   }

@@ -157,6 +157,26 @@ test("the d key toggles the depth dial", async ({ page }) => {
   await expect(page.getByRole("slider", { name: "Depth" })).toHaveValue("0");
 });
 
+test("the time dial hides what has not grown yet, without moving anything", async ({ page }, info) => {
+  const polys = () => page.evaluate(() => JSON.stringify(window.__canopy!.layout!.regions.map((r) => r.poly)));
+  const before = await polys();
+  await page.getByRole("slider", { name: "Time" }).fill("0.2");
+  // Nothing moves while scrubbing: the layout is the same.
+  expect(await polys()).toBe(before);
+  const late = await page.evaluate(() => {
+    const n = window.__data!.nodes.find((x) => (x.t ?? 0) > 0.6 && x.state !== "fallen" && x.region.startsWith("library"))!;
+    const at = (window.__canopy as unknown as { screenOf(id: string): { x: number; y: number } | null }).screenOf(n.id)!;
+    return { label: n.label!, at };
+  });
+  await page.mouse.click(late.at.x, late.at.y);
+  // A leaf that has not grown yet cannot be picked: the click lands on its tuft (the lens) or on a grown neighbour, never on the note.
+  const live = page.locator("[aria-live]");
+  await expect(live).not.toBeEmpty();
+  await expect(live).not.toContainText(`${late.label},`);
+  await info.attach("time 0.2", { body: await page.screenshot(), contentType: "image/png" });
+  expect(await violations(page)).toEqual([]);
+});
+
 test("the outline tree lists the hubs below ground and takes the view down to one", async ({ page }) => {
   await page.goto("/?motion=0");
   await page.waitForFunction(() => Boolean(window.__canopy?.rhizome));
@@ -167,5 +187,21 @@ test("the outline tree lists the hubs below ground and takes the view down to on
   await page.keyboard.press("ArrowRight");
   await page.keyboard.press("Enter");
   await expect(page.locator("[aria-live]")).toContainText(/shared by \d+ regions?/);
+  await expect(page.getByRole("slider", { name: "Depth" })).toHaveValue("1");
+});
+
+test("selecting a fallen leaf takes the view below ground, where it lies", async ({ page }) => {
+  await page.goto("/?motion=0");
+  await page.waitForFunction(() => Boolean(window.__canopy?.layout));
+  const fallen = await page.evaluate(() => {
+    const layout = window.__canopy!.layout!;
+    const n = window.__data!.nodes.find((x) => x.state === "fallen" && layout.tufts.some((t) => t.label && t.leaves.some((l) => l.node === x.id)))!;
+    const t = layout.tufts.find((x) => x.leaves.some((l) => l.node === n.id))!;
+    return { id: n.id, label: n.label!, region: t.region, tuft: t.id };
+  });
+  await page.locator(`[data-key="region:${fallen.region}"] > span`).dispatchEvent("click");
+  await page.locator(`[data-key="topic:${fallen.tuft}"] > span`).dispatchEvent("click");
+  await page.locator(`[data-key="node:${fallen.id}"] > span`).dispatchEvent("click");
+  await expect(page.locator("[aria-live]")).toContainText(`${fallen.label},`);
   await expect(page.getByRole("slider", { name: "Depth" })).toHaveValue("1");
 });

@@ -114,6 +114,8 @@ export interface LeafRef {
   leaf: LeafLayout;
   node: NodeInput;
   shape: LeafShape;
+  /** Key of the instanced mesh it is drawn in: the shape, or `fallen:<shape>` for leaves on the ground. */
+  mesh: string;
   index: number;
   base: THREE.Matrix4;
   color: THREE.Color;
@@ -121,15 +123,20 @@ export interface LeafRef {
 }
 
 export interface LeafBuffers {
-  meshes: Record<LeafShape, THREE.InstancedMesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>>;
+  meshes: Record<string, THREE.InstancedMesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>>;
   refs: Map<string, LeafRef>;
+  /** Leaves on the crowns (fades with the depth dial). */
+  material: THREE.MeshBasicMaterial;
+  /** Fallen leaves on the ground (stays solid below ground). */
+  litter: THREE.MeshBasicMaterial;
 }
 
-/** One instanced mesh per leaf shape. Each leaf lies flat on its face, lifted a little along the normal. */
+/** One instanced mesh per leaf shape (and per shape on the ground). Each leaf lies flat on its face, lifted a little along the normal. */
 export function leafBuffers(layout: CanopyLayout, nodes: Map<string, NodeInput>, theme: Theme): LeafBuffers {
   const material = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
+  const litter = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
   const geometry: Record<LeafShape, THREE.BufferGeometry> = { leaf: almond(), diamond: new THREE.CircleGeometry(1, 4), seed: new THREE.CircleGeometry(1, 14) };
-  const groups: Record<LeafShape, LeafRef[]> = { leaf: [], diamond: [], seed: [] };
+  const groups = new Map<string, LeafRef[]>();
   const refs = new Map<string, LeafRef>();
   const regionTone = new Map(layout.regions.map((r) => [r.id, new THREE.Color(theme.tones[r.tone % 4])]));
   const ex = new THREE.Vector3();
@@ -143,38 +150,54 @@ export function leafBuffers(layout: CanopyLayout, nodes: Map<string, NodeInput>,
       const f = t.crown.facets[lf.facet]!;
       const k = shape === "seed" ? 0.62 : 1;
       const a = shape === "seed" ? lf.b : lf.a;
-      ex.set(f.nx, f.slope, f.ny).multiplyScalar((a / 2) * k);
-      ey.set(f.tx, 0, f.ty).multiplyScalar((lf.b / 2) * k);
-      ez.crossVectors(ex, ey).normalize();
-      if (ez.y < 0) ez.negate();
-      const m = new THREE.Matrix4().makeBasis(ex, ey, ez);
-      m.setPosition(lf.p[0] + ez.x * 0.06, lf.y + ez.y * 0.06, lf.p[1] + ez.z * 0.06);
+      let m: THREE.Matrix4;
+      if (node.state === "fallen") {
+        // Fallen (replaced) leaves lie flat on the ground under their own tuft: leaf litter inside the footprint.
+        ex.set(f.nx, 0, f.ny).multiplyScalar((a / 2) * k);
+        ey.set(f.tx, 0, f.ty).multiplyScalar((lf.b / 2) * k);
+        ez.crossVectors(ex, ey).normalize();
+        if (ez.y < 0) ez.negate();
+        m = new THREE.Matrix4().makeBasis(ex, ey, ez);
+        m.setPosition(lf.p[0], -layout.params.trunk + 0.08, lf.p[1]);
+      } else {
+        ex.set(f.nx, f.slope, f.ny).multiplyScalar((a / 2) * k);
+        ey.set(f.tx, 0, f.ty).multiplyScalar((lf.b / 2) * k);
+        ez.crossVectors(ex, ey).normalize();
+        if (ez.y < 0) ez.negate();
+        m = new THREE.Matrix4().makeBasis(ex, ey, ez);
+        m.setPosition(lf.p[0] + ez.x * 0.06, lf.y + ez.y * 0.06, lf.p[1] + ez.z * 0.06);
+      }
+      const key = node.state === "fallen" ? `fallen:${shape}` : shape;
+      const list = groups.get(key) ?? groups.set(key, []).get(key)!;
       const ref: LeafRef = {
         leaf: lf,
         node,
         shape,
-        index: groups[shape].length,
+        mesh: key,
+        index: list.length,
         base: m,
         color: new THREE.Color(node.color ?? theme.leaf),
         tone: regionTone.get(t.region) ?? new THREE.Color(theme.tones[0]),
       };
-      groups[shape].push(ref);
+      list.push(ref);
       refs.set(lf.node, ref);
     }
   }
-  const meshes = {} as LeafBuffers["meshes"];
-  for (const shape of ["leaf", "diamond", "seed"] as const) {
-    const list = groups[shape];
-    const mesh = new THREE.InstancedMesh(geometry[shape], material, Math.max(1, list.length));
+  const meshes: LeafBuffers["meshes"] = {};
+  for (const key of ["leaf", "diamond", "seed", "fallen:leaf", "fallen:diamond", "fallen:seed"]) {
+    const list = groups.get(key) ?? [];
+    const shape = key.replace("fallen:", "") as LeafShape;
+    // Every geometry is used by a canopy mesh; ground meshes share it, so disposing twice is harmless.
+    const mesh = new THREE.InstancedMesh(geometry[shape], key === shape ? material : litter, Math.max(1, list.length));
     mesh.count = list.length;
     for (const r of list) {
       mesh.setMatrixAt(r.index, r.base);
       mesh.setColorAt(r.index, r.color);
     }
     mesh.frustumCulled = false;
-    meshes[shape] = mesh;
+    meshes[key] = mesh;
   }
-  return { meshes, refs };
+  return { meshes, refs, material, litter };
 }
 
 export interface GroundBuffers {

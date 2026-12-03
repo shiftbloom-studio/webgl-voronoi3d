@@ -11,7 +11,7 @@ import { layoutCanopy, regionNeighbours, resolveParams } from "../core/layout.js
 import { type CanopyFrame, frameOf, interpolateLayout } from "../core/morph.js";
 import { MORPH, bloomEase, regrowOf, searchBoost } from "../core/motion.js";
 import { type CorridorGraph, type RhizomeLayout, corridorGraph, routeRhizome } from "../core/rhizome.js";
-import type { CanopyLayout, HubInput, Inset, LinkInput, Measure, NodeInput, Params, RegionInput, TuftLayout } from "../core/types.js";
+import type { CanopyLayout, HubInput, Inset, LeafLayout, LinkInput, Measure, NodeInput, Params, RegionInput, TuftLayout } from "../core/types.js";
 import { OutlineTree, type TreeItem } from "./a11y.js";
 import {
   type CrownBuffers,
@@ -49,6 +49,8 @@ export interface CanopyOptions {
   highlight?: Highlight;
   /** Depth dial, 0..1: 0 = the canopy, 1 = below ground (the rhizome of hubs and runners). */
   depth?: number;
+  /** Time dial: nodes with `t` above this are not grown yet. null shows everything. The layout never changes with it. */
+  time?: number | null;
   view?: Partial<View>;
   /** What panels cover; the grove fits the rest. */
   inset?: Inset;
@@ -156,6 +158,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     hubText: (h) => strings.hubSummary(h.label, h.regions.length),
   });
   root.appendChild(tree.el);
+  tree.shows = (id) => grown(nodes.get(id));
   const outlineStyle = () =>
     `position:absolute;left:12px;top:12px;bottom:12px;width:260px;overflow:auto;margin:0;padding:8px 8px 8px 20px;background:${theme.heart};color:${theme.ink};border-radius:12px;font:${theme.fonts.topic};list-style:none`;
   tree.setVisible(Boolean(opts.showOutline), outlineStyle());
@@ -191,6 +194,12 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
   let corridors: CorridorGraph | null = null;
   let under: UnderBuffers | null = null;
   let routes: THREE.Group | null = null;
+  // Time dial (6.4): nodes newer than the cut are not drawn; nothing moves while scrubbing.
+  let time: number | null = opts.time ?? null;
+  const grown = (n: NodeInput | undefined) => !n || time === null || n.t === undefined || n.t <= time;
+  /** Where a node's leaf is drawn: on its crown, or on the ground when it has fallen (replaced memories as leaf litter). */
+  const leafAt = (lf: LeafLayout): [number, number, number] =>
+    nodes.get(lf.node)?.state === "fallen" && layout ? [lf.p[0], -layout.params.trunk + 0.08, lf.p[1]] : [lf.p[0], lf.y, lf.p[1]];
 
   interface Label {
     el: HTMLDivElement;
@@ -565,13 +574,13 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     const m = new THREE.Matrix4();
     const size = new THREE.Matrix4();
     for (const ref of set.refs.values()) {
-      const mesh = set.meshes[ref.shape];
+      const mesh = set.meshes[ref.mesh]!;
       const lit = (!hl || hl.has(ref.node.id)) && (!near || near.has(ref.node.id)) && ref.node.state !== "muted";
       c.copy(ref.color);
       if (!lit) c.lerp(ref.tone, DIM);
       mesh.setColorAt(ref.index, c);
       // Scaled about the leaf centre (the origin of its own frame); a hovered leaf grows 1.3x.
-      const k = scaleOf(ref) * (hover?.type === "node" && hover.id === ref.node.id ? 1.3 : 1);
+      const k = grown(ref.node) ? scaleOf(ref) * (hover?.type === "node" && hover.id === ref.node.id ? 1.3 : 1) : 0;
       if (k === 1) mesh.setMatrixAt(ref.index, ref.base);
       else mesh.setMatrixAt(ref.index, m.multiplyMatrices(ref.base, size.makeScale(k, k, k)));
     }
@@ -596,7 +605,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
       fade(crowns.mesh.material);
       crowns.lines.material.opacity = 0.16 * (1 - d) + 0.03 * d;
     }
-    for (const set of [leaves, morph?.old]) if (set) fade(set.meshes.leaf.material);
+    for (const set of [leaves, morph?.old]) if (set) fade(set.material);
     // Below the middle of the dial the canopy is a veil: routes are drawn over it, so they never disappear behind it.
     routes?.traverse((o) => {
       const m = (o as THREE.Mesh).material as THREE.Material | undefined;
@@ -633,7 +642,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     if (!t || !lf || !r) return null;
     const g = -layout.params.trunk;
     return {
-      leaf: [lf.p[0], lf.y, lf.p[1]],
+      leaf: leafAt(lf),
       tuft: t.id,
       region: r.id,
       stations: [
@@ -658,6 +667,8 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     const g = -layout.params.trunk + 0.35;
     const lines: [number, number, number][][] = [];
     for (const other of (neighbours.get(selected) ?? []).slice(0, 40)) {
+      // A leaf the time dial has not grown yet has no route either.
+      if (!grown(nodes.get(other))) continue;
       const to = wayDown(other);
       if (!to) continue;
       if (to.region === from.region) {
@@ -708,6 +719,13 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     const t = layout.tufts.find((x) => x.id === item.tuft);
     const lf = t?.leaves.find((l) => l.node === item.id);
     if (!t || !lf) return null;
+    if (!grown(nodes.get(lf.node))) return null;
+    if (nodes.get(lf.node)?.state === "fallen") {
+      const at = leafAt(lf);
+      const [x, y] = toScreen(pr, at[0], at[1], at[2]);
+      const r = (Math.max(lf.a, lf.b) / 2) * pr.z + 3;
+      return Array.from({ length: 20 }, (_, i): Vec2 => [x + r * Math.cos((i / 20) * Math.PI * 2), y + r * Math.sin((i / 20) * Math.PI * 2)]);
+    }
     // A ring 3 px outside the leaf: its rim, pushed out from the centre.
     const c = toScreen(pr, lf.p[0], lf.y, lf.p[1]);
     return leafRing(t, lf, 20).map((q) => {
@@ -739,6 +757,19 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
         if (d < (touch ? 22 : 14) && d < bestD) [best, bestD] = [h.id, d];
       }
       if (best) return { type: "hub", id: best };
+      // Fallen leaves lie on the ground: below ground they can be picked there.
+      let leaf: { id: string; region: string } | null = null;
+      let leafD = touch ? 22 : 14;
+      for (const t of layout.tufts)
+        for (const lf of t.leaves) {
+          const n = nodes.get(lf.node);
+          if (n?.state !== "fallen" || !grown(n)) continue;
+          const at = leafAt(lf);
+          const [x, y] = toScreen(pr, at[0], at[1], at[2]);
+          const d = Math.hypot(x - sx, y - sy);
+          if (d < leafD) [leaf, leafD] = [{ id: lf.node, region: t.region }, d];
+        }
+      if (leaf) return { type: "node", ...leaf };
     }
     const q = toPlan(pr, sx, sy);
     for (const t of layout.tufts) {
@@ -747,6 +778,8 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
       let best: string | null = null;
       let bestD = radius;
       for (const lf of t.leaves) {
+        const n = nodes.get(lf.node);
+        if (n?.state === "fallen" || !grown(n)) continue;
         const s = toScreen(pr, lf.p[0], lf.y, lf.p[1]);
         const d = Math.hypot(s[0] - sx, s[1] - sy);
         if (d < bestD) [best, bestD] = [lf.node, d];
@@ -771,9 +804,15 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     paintLeaves();
   }
 
+  /** A fallen leaf lies under the canopy: selecting one takes the view below ground, so nothing selected is hidden. */
+  function uncover(id: string | null) {
+    if (id && nodes.get(id)?.state === "fallen" && depthTarget <= 0.5) setDepth(1);
+  }
+
   function select(id: string | null) {
     selected = id;
     treeItem = null;
+    uncover(id);
     opts.onSelect?.(id ? { type: "node", id } : null);
     buildRoutes();
     if (id) {
@@ -1096,6 +1135,12 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
         needBuild = true;
       }
       if ("hubs" in next && next.hubs !== prev.hubs) needLayout = true;
+      if ("time" in next && (next.time ?? null) !== time) {
+        time = next.time ?? null;
+        if (selected && nodes.has(selected) && !grown(nodes.get(selected))) select(null);
+        else buildRoutes();
+        paintLeaves();
+      }
       if ("depth" in next && next.depth !== undefined && clamp01(next.depth) !== depthTarget) {
         // A controlled dial (a slider) moves the view directly; only the `d` key animates.
         depthTarget = depth = clamp01(next.depth);
@@ -1128,6 +1173,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
       if (focusMoved) setTarget(lensView());
       if ("selected" in next && (next.selected ?? null) !== selected) {
         selected = next.selected ?? null;
+        uncover(selected);
         buildRoutes();
         paintLeaves();
       }
@@ -1161,7 +1207,10 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
       const pr = currentProjection();
       const t = tuftOfNode(id);
       const lf = t?.leaves.find((l) => l.node === id);
-      if (lf) return xy(toScreen(pr, lf.p[0], lf.y, lf.p[1]));
+      if (lf) {
+        const at = leafAt(lf);
+        return xy(toScreen(pr, at[0], at[1], at[2]));
+      }
       const r = layout.regions.find((x) => x.id === id);
       if (r) return xy(toScreen(pr, r.heart.c[0], 0, r.heart.c[1]));
       const hub = under?.hubs.find((x) => x.id === id);
