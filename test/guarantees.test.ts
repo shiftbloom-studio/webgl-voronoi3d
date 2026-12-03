@@ -141,10 +141,42 @@ describe("lens", () => {
     // The next morph starts there: its first frame is next to the shown one, not at the old target.
     const step = (a: { regions: { poly: [number, number][] }[] }, b: { regions: { poly: [number, number][] }[] }) =>
       Math.max(...a.regions.map((r, i) => Math.hypot(centreOf(r.poly)[0] - centreOf(b.regions[i]!.poly)[0], centreOf(r.poly)[1] - centreOf(b.regions[i]!.poly)[1])));
+    expect(kinds(checkFrame(frameOf(mid), garden))).toEqual({});
     const first = interpolateLayout(mid, library, 0.02);
     expect(step(first, shown)).toBeLessThan(step(frameOf(garden), shown) / 4);
     for (let i = 1; i < 21; i++) expect(kinds(checkFrame(interpolateLayout(mid, library, i / 21), library))).toEqual({});
   });
+
+  it("chains of interrupted morphs keep every guarantee on every frame", () => {
+    for (const vp of [{ width: 800, height: 800 }, { width: 1280, height: 800 }]) {
+      for (const seed of vp.width === 800 ? [21, 99] : [7]) {
+        const d = grove(seed);
+        const home = layoutCanopy(d, vp, measure, { focus: "home" });
+        const garden = layoutCanopy(d, vp, measure, { focus: "garden", previous: home });
+        const all = layoutCanopy(d, vp, measure, { focus: null, previous: garden });
+        const library = layoutCanopy(d, vp, measure, { focus: "library", previous: all });
+        // Three targets in a row, each morph interrupted by the next: [start, first target, second, third] and where.
+        const chains = [
+          [home, garden, all, library, 0.05, 0.5],
+          [home, garden, all, library, 0.5, 0.05],
+          [home, garden, all, library, 0.8, 0.5],
+          // The same target asked for again mid-morph (a search refresh), then another one.
+          [home, garden, garden, all, 0.05, 0.5],
+        ] as const;
+        for (const [a, b, c, e, k1, k2] of chains) {
+          const first = layoutAt(a, b, k1);
+          const second = layoutAt(first, c, k2);
+          // The start frame of each handover is drawn as is, so it is checked too (k = 0).
+          expect(kinds(checkFrame(frameOf(first), b))).toEqual({});
+          expect(kinds(checkFrame(frameOf(second), c))).toEqual({});
+          for (let i = 1; i <= 10; i++) {
+            expect(kinds(checkFrame(interpolateLayout(first, c, i / 10), c))).toEqual({});
+            expect(kinds(checkFrame(interpolateLayout(second, e, i / 10), e))).toEqual({});
+          }
+        }
+      }
+    }
+  }, 120_000);
 
   it("morph frames are cheap enough to compute every animation frame", () => {
     const lens = layoutCanopy(data, viewport, measure, { focus: "library", previous: overview });

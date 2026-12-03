@@ -103,6 +103,8 @@ function blend(a: CanopyLayout, b: CanopyLayout, k: number): { frame: CanopyFram
     const rb = b.regions[i]!;
     const poly = insetPoly(cells[i]!, p.gapRegion / 2);
     if (poly.length < 3) {
+      // A cell squeezed to nothing is not drawn in this frame. The layout in between keeps the nearer end's region
+      // so the next morph has a region to start from; it then grows from that end, not from the empty cell.
       midRegions.push(t < 0.5 ? ra : rb);
       return;
     }
@@ -181,12 +183,16 @@ function fitSub(sub: Placed & { cells?: Polygon[] }, poly: Polygon, share: numbe
   const area = Math.abs(polyArea(poly));
   const T = share.map((x) => Math.max(x, 1e-4) * area);
   sub.cells = fitWeights(poly, sub.sites, sub.weights, T);
-  for (let round = 0; round < 16; round++) {
+  for (let round = 0; round < 40; round++) {
     const hp = insetPoly(sub.cells[0]!, gap / 2);
-    if (hp.length >= 3 && incircle(hp).r >= titleDisc) return;
-    // Take the heart's extra area from the tufts, in proportion to their size.
-    const grow = T[0]! * 0.08;
+    const have = hp.length >= 3 ? incircle(hp).r : 0;
+    if (have >= titleDisc) return;
+    // Take the heart's extra area from the tufts, in proportion to their size: by the missing area when the
+    // heart is far too small (a chain of interrupted morphs can start from a tight heart), else in small steps.
+    const short = have > 0 ? (titleDisc / have) ** 2 - 1 : 1;
     const rest = T.slice(1).reduce((x, y) => x + y, 0);
+    if (rest <= 0) return;
+    const grow = Math.min(T[0]! * Math.min(0.5, Math.max(0.08, short)), rest * 0.25);
     T[0]! += grow;
     for (let j = 1; j < T.length; j++) T[j]! -= (grow * T[j]!) / rest;
     sub.cells = fitWeights(poly, sub.sites, sub.weights, T);

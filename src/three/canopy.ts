@@ -328,9 +328,10 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
   }
 
   function startMorph(from: CanopyLayout, to: CanopyLayout) {
-    // A morph that is still running hands over its leaves; `from` is where its cells were (layoutAt).
+    // A morph that is still running hands over where its cells are (`from`, from layoutAt). Its leaves sit
+    // where the first or the interrupted target had them, not on these cells: they go, and regrow at the end.
     if (morph?.old) disposeLeaves(morph.old);
-    const old = leaves;
+    const old = morph ? null : leaves;
     if (old) for (const m of Object.values(old.meshes)) m.removeFromParent();
     morph = null;
     const sticks = (l: CanopyLayout) => 2 * l.regions.length + l.tufts.length;
