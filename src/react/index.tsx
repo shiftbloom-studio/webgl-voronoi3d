@@ -5,6 +5,7 @@
 
 import { type ReactNode, type Ref, useEffect, useImperativeHandle, useRef, useState } from "react";
 import type { Violation } from "../core/check.js";
+import type { RhizomeLayout } from "../core/rhizome.js";
 import type { CanopyLayout, HubInput, Inset, LinkInput, Measure, NodeInput, Params, RegionInput } from "../core/types.js";
 import { type Canopy, type CanopyHit, type Highlight, createCanopy } from "../three/canopy.js";
 import type { Strings, Theme } from "../three/theme.js";
@@ -17,8 +18,11 @@ export interface Voronoi3DHandle {
   resetView(): void;
   checkGuarantees(): Violation[];
   setView(view: Partial<View>, animate?: boolean): void;
+  /** Screen position (px, relative to the component) of a node, region, topic or hub. */
+  screenOf(id: string): { x: number; y: number } | null;
   readonly view: View | null;
   readonly layout: CanopyLayout | null;
+  readonly rhizome: RhizomeLayout | null;
 }
 
 export interface Voronoi3DProps {
@@ -33,6 +37,10 @@ export interface Voronoi3DProps {
   defaultFocus?: string | null;
   onFocusChange?: (id: string | null) => void;
   highlight?: Highlight;
+  /** Depth dial, 0 (canopy) to 1 (below ground). Bind your own range input to it; `d` toggles it on the canvas. */
+  depth?: number;
+  defaultDepth?: number;
+  onDepthChange?: (depth: number) => void;
   view?: Partial<View>;
   defaultView?: Partial<View>;
   onViewChange?: (view: View) => void;
@@ -67,6 +75,7 @@ export function Voronoi3D(props: Voronoi3DProps) {
       selected: p.selected !== undefined ? p.selected : (p.defaultSelected ?? null),
       focus: p.focus !== undefined ? p.focus : (p.defaultFocus ?? null),
       highlight: p.highlight ?? null,
+      depth: p.depth ?? p.defaultDepth ?? 0,
       view: p.view ?? p.defaultView,
       inset: p.inset,
       theme: p.theme,
@@ -77,6 +86,7 @@ export function Voronoi3D(props: Voronoi3DProps) {
       params: p.params,
       onSelect: (hit) => latest.current.onSelect?.(hit),
       onFocusChange: (id) => latest.current.onFocusChange?.(id),
+      onDepthChange: (d) => latest.current.onDepthChange?.(d),
       onViewChange: (v) => latest.current.onViewChange?.(v),
       onHover: (hit, at) => setTip(hit && at && latest.current.renderTooltip ? { hit, ...at } : null),
     });
@@ -104,6 +114,7 @@ export function Voronoi3D(props: Voronoi3DProps) {
       params: props.params,
       ...(props.selected !== undefined ? { selected: props.selected } : {}),
       ...(props.focus !== undefined ? { focus: props.focus } : {}),
+      ...(props.depth !== undefined ? { depth: props.depth } : {}),
       ...(props.view ? { view: props.view } : {}),
     });
   });
@@ -115,11 +126,15 @@ export function Voronoi3D(props: Voronoi3DProps) {
       resetView: () => canopy.current?.resetView(),
       checkGuarantees: () => canopy.current?.checkGuarantees() ?? [],
       setView: (v, animate) => canopy.current?.setView(v, animate),
+      screenOf: (id) => canopy.current?.screenOf(id) ?? null,
       get view() {
         return canopy.current?.view ?? null;
       },
       get layout() {
         return canopy.current?.layout ?? null;
+      },
+      get rhizome() {
+        return canopy.current?.rhizome ?? null;
       },
     }),
     [],

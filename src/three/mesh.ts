@@ -6,6 +6,7 @@
 import * as THREE from "three";
 import { type Vec2, incircle } from "../core/geometry.js";
 import type { CanopyFrame } from "../core/morph.js";
+import type { RhizomeLayout } from "../core/rhizome.js";
 import type { CanopyLayout, LeafLayout, NodeInput, Params } from "../core/types.js";
 import type { Theme } from "./theme.js";
 
@@ -244,4 +245,96 @@ export function disposeObject(o: THREE.Object3D) {
     if (Array.isArray(any.material)) any.material.forEach((m) => m.dispose());
     else any.material?.dispose();
   });
+}
+
+/** Instanced tubes between pairs of points: one cylinder per segment, with a ball at each joint so bends stay round. */
+function tubes(segments: [THREE.Vector3, THREE.Vector3, number][], material: THREE.MeshBasicMaterial): THREE.Group {
+  const group = new THREE.Group();
+  const sticks = new THREE.InstancedMesh(new THREE.CylinderGeometry(1, 1, 1, 8, 1, true), material, Math.max(1, segments.length));
+  const balls = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 8, 6), material, Math.max(1, segments.length * 2));
+  const m = new THREE.Matrix4();
+  const q = new THREE.Quaternion();
+  const yAxis = new THREE.Vector3(0, 1, 0);
+  let n = 0;
+  let k = 0;
+  for (const [a, b, r] of segments) {
+    const dir = b.clone().sub(a);
+    const len = dir.length();
+    if (len < 1e-6) continue;
+    q.setFromUnitVectors(yAxis, dir.normalize());
+    m.compose(a.clone().add(b).multiplyScalar(0.5), q, new THREE.Vector3(r, len, r));
+    sticks.setMatrixAt(n++, m);
+    for (const v of [a, b]) balls.setMatrixAt(k++, m.compose(v, new THREE.Quaternion(), new THREE.Vector3(r, r, r)));
+  }
+  sticks.count = n;
+  balls.count = k;
+  sticks.frustumCulled = false;
+  balls.frustumCulled = false;
+  group.add(sticks, balls);
+  return group;
+}
+
+export interface UnderBuffers {
+  group: THREE.Group;
+  footLines: THREE.LineSegments<THREE.BufferGeometry, THREE.LineBasicMaterial>;
+  runner: THREE.MeshBasicMaterial;
+  hub: THREE.MeshBasicMaterial;
+  /** World position and radius of each placed hub, in the order of `net.hubs`. */
+  hubs: { id: string; at: [number, number, number]; r: number }[];
+}
+
+/** Below ground (spec 6.2): region footprints, the runners in the corridors, and the hubs on their junctions. */
+export function underBuffers(layout: CanopyLayout, net: RhizomeLayout, theme: Theme): UnderBuffers {
+  const p = layout.params;
+  const groundY = -p.trunk;
+  const group = new THREE.Group();
+  const fill: number[] = [];
+  const outline: number[] = [];
+  for (const r of layout.regions) {
+    const n = r.poly.length;
+    for (let j = 0; j < n; j++) {
+      const a = r.poly[j]!;
+      const b = r.poly[(j + 1) % n]!;
+      fill.push(r.c[0], groundY + 0.03, r.c[1], b[0], groundY + 0.03, b[1], a[0], groundY + 0.03, a[1]);
+      outline.push(a[0], groundY + 0.05, a[1], b[0], groundY + 0.05, b[1]);
+    }
+  }
+  const fg = new THREE.BufferGeometry();
+  fg.setAttribute("position", new THREE.Float32BufferAttribute(fill, 3));
+  group.add(new THREE.Mesh(fg, new THREE.MeshBasicMaterial({ color: theme.footprint, side: THREE.DoubleSide })));
+  const lg = new THREE.BufferGeometry();
+  lg.setAttribute("position", new THREE.Float32BufferAttribute(outline, 3));
+  const footLines = new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ color: theme.ink, transparent: true, opacity: 0 }));
+  group.add(footLines);
+
+  const runner = new THREE.MeshBasicMaterial({ color: theme.runner });
+  const G = (q: Vec2) => new THREE.Vector3(q[0], groundY + 0.35, q[1]);
+  // Thickness grows with the square root of the load, relative to the heaviest strand, so a few busy hubs cannot fill the corridors.
+  const maxLoad = Math.max(1e-9, ...net.strands.map((s) => s.load), ...net.roots.map((s) => s.load));
+  const segments: [THREE.Vector3, THREE.Vector3, number][] = [
+    ...net.strands.map((s): [THREE.Vector3, THREE.Vector3, number] => [G(s.a), G(s.b), 0.2 + 0.8 * Math.sqrt(s.load / maxLoad)]),
+    ...net.roots.map((s): [THREE.Vector3, THREE.Vector3, number] => [G(s.a), G(s.b), 0.15 + 0.35 * Math.sqrt(s.load / maxLoad)]),
+  ];
+  group.add(tubes(segments, runner));
+
+  const hub = new THREE.MeshBasicMaterial({ color: theme.ink });
+  const maxWeight = Math.max(1e-9, ...net.hubs.map((h) => h.weight));
+  const hubs = net.hubs.map((h) => {
+    const r = 0.9 + 1.6 * Math.sqrt(h.weight / maxWeight);
+    return { id: h.id, at: [h.at[0], groundY + r * 0.7, h.at[1]] as [number, number, number], r };
+  });
+  const tubers = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 18, 12), hub, Math.max(1, hubs.length));
+  const m = new THREE.Matrix4();
+  hubs.forEach((h, i) => tubers.setMatrixAt(i, m.compose(new THREE.Vector3(...h.at), new THREE.Quaternion(), new THREE.Vector3(h.r, h.r, h.r))));
+  tubers.count = hubs.length;
+  tubers.frustumCulled = false;
+  group.add(tubers);
+  return { group, footLines, runner, hub, hubs };
+}
+
+/** The routes of the selected node's links: polylines in world space drawn as thin tubes. */
+export function routeBuffers(routes: [number, number, number][][], color: string): THREE.Group {
+  const segments: [THREE.Vector3, THREE.Vector3, number][] = [];
+  for (const pts of routes) for (let i = 0; i + 1 < pts.length; i++) segments.push([new THREE.Vector3(...pts[i]!), new THREE.Vector3(...pts[i + 1]!), 0.42]);
+  return tubes(segments, new THREE.MeshBasicMaterial({ color }));
 }
