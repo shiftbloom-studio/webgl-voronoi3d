@@ -86,12 +86,23 @@ function blend(a: CanopyLayout, b: CanopyLayout, k: number): { frame: CanopyFram
   // steps (sites stay on their lerped path) pull every cell to the lerped area, so no heart gets too small for its title.
   const areaA = a.regions.map((r) => Math.abs(polyArea(r.cell)));
   const areaB = b.regions.map((r) => Math.abs(polyArea(r.cell)));
-  const cells = fitWeights(
-    b.bed,
-    sites,
-    weights,
-    areaA.map((x, i) => lerp(x, areaB[i]!, t)),
-  );
+  const T = areaA.map((x, i) => lerp(x, areaB[i]!, t));
+  let cells = fitWeights(b.bed, sites, weights, T);
+  // The right area can still be the wrong shape: a cell whose site passes close to another's thins out. Such a
+  // cell gets more area until its heart has room for the title again, as the layout itself does (a few rounds).
+  const need = ids.map((_, i) => Math.max(a.regions[i]!.titleDisc, b.regions[i]!.titleDisc) * 1.1);
+  for (let round = 0; round < 6; round++) {
+    let tight = false;
+    cells.forEach((c, i) => {
+      const inner = insetPoly(c, p.gapRegion / 2);
+      const have = inner.length >= 3 ? incircle(inner).r : 0;
+      if (have >= need[i]!) return;
+      T[i]! *= have > 0 ? Math.min(3, Math.max(1.15, (need[i]! / have) ** 2 * 1.06)) : 3;
+      tight = true;
+    });
+    if (!tight) break;
+    cells = fitWeights(b.bed, sites, weights, T);
+  }
   const tuftA = new Map(a.tufts.map((x) => [x.id, x]));
   const tuftB = new Map(b.tufts.map((x) => [x.id, x]));
 
@@ -248,11 +259,14 @@ function subTufts(
   return out;
 }
 
-/** Weight-only treemap steps with fixed sites: cells move toward their target areas. Changes `W` in place. */
+/**
+ * Weight-only treemap steps with fixed sites: cells move toward their target areas. Changes `W` in place.
+ * Usually a few steps; a cell still far off (squeezed out by its neighbours mid-morph) gets up to three times as many.
+ */
 function fitWeights(B: Polygon, S: Vec2[], W: number[], T: number[], iterations = 8): Polygon[] {
   let cells = powerCells(B, S, W);
   const R = W.map((w) => Math.sqrt(Math.max(w, 0)));
-  for (let it = 0; it < iterations; it++) {
+  for (let it = 0; it < iterations * 3; it++) {
     let worst = 0;
     for (let i = 0; i < S.length; i++) {
       const area = cells[i]!.length ? Math.abs(polyArea(cells[i]!)) : 0;
@@ -261,7 +275,7 @@ function fitWeights(B: Polygon, S: Vec2[], W: number[], T: number[], iterations 
       R[i] = Math.max(1e-6, R[i]! * f);
       W[i] = R[i]! * R[i]!;
     }
-    if (worst < 0.01) break;
+    if (worst < 0.01 || (it >= iterations && worst < 0.2)) break;
     cells = powerCells(B, S, W);
   }
   return cells;
