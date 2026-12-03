@@ -27,7 +27,13 @@ function App() {
   const [selected, setSelected] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [outline, setOutline] = useState(false);
-  const highlight = useMemo(() => (query.trim() ? new Set(data.nodes.filter((n) => n.label?.includes(query.trim())).map((n) => n.id)) : null), [query]);
+  // Weighted hits (a Map) let the canopy open where the answers are; ?weights=0 passes plain ids (a Set), which only dims.
+  const highlight = useMemo(() => {
+    const q = query.trim();
+    if (!q) return null;
+    const ids = data.nodes.filter((n) => n.label?.includes(q)).map((n) => n.id);
+    return qs.get("weights") === "0" ? new Set(ids) : new Map(ids.map((id) => [id, 1]));
+  }, [query]);
   return (
     <>
       <Voronoi3D

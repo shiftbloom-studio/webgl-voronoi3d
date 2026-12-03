@@ -5,13 +5,14 @@
 
 import * as THREE from "three";
 import { fitZoom } from "../core/camera.js";
-import { type Violation, checkGuarantees, leafRing, titleScale } from "../core/check.js";
+import { type Violation, checkFrame, checkGuarantees, leafRing, titleScale } from "../core/check.js";
 import { type Vec2, contains } from "../core/geometry.js";
 import { layoutCanopy, regionNeighbours, resolveParams } from "../core/layout.js";
-import { frameOf } from "../core/morph.js";
+import { type CanopyFrame, frameOf, interpolateLayout } from "../core/morph.js";
+import { MORPH, bloomEase, regrowOf, searchBoost } from "../core/motion.js";
 import type { CanopyLayout, HubInput, Inset, LinkInput, Measure, NodeInput, Params, RegionInput, TuftLayout } from "../core/types.js";
 import { OutlineTree, type TreeItem } from "./a11y.js";
-import { type CrownBuffers, type LeafBuffers, crownBuffers, disposeObject, groundBuffers, leafBuffers } from "./mesh.js";
+import { type CrownBuffers, type GroundBuffers, type LeafBuffers, type LeafRef, crownBuffers, disposeObject, groundBuffers, leafBuffers, placeTrunks } from "./mesh.js";
 import { DEFAULT_STRINGS, type Strings, type Theme, canvasMeasure, resolveTheme } from "./theme.js";
 import { DEFAULT_VIEW, type Projection, type Screen, type View, clampView, projection, safeRect, toPlan, toScreen, viewOn, zoomAt } from "./view.js";
 
@@ -143,6 +144,18 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
   let world: THREE.Group | null = null;
   let crowns: CrownBuffers | null = null;
   let leaves: LeafBuffers | null = null;
+  let ground: GroundBuffers | null = null;
+
+  // A running morph between two layouts (lens, query-driven areas). `old` holds the leaves of the layout
+  // we came from while they shrink; `shown` is the frame on screen, which titles follow.
+  interface Morph {
+    from: CanopyLayout;
+    to: CanopyLayout;
+    start: number;
+    old: LeafBuffers | null;
+  }
+  let morph: Morph | null = null;
+  let shown: CanopyFrame | null = null;
 
   interface Label {
     el: HTMLDivElement;
@@ -196,9 +209,10 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     };
     // The drawn tilt never leaves the permitted range, even mid-animation.
     view.tilt = Math.min(params().maxTilt, Math.max(0, view.tilt));
+    if (morph) morphStep(now);
     draw();
     const moving = view.azimuth !== target.azimuth || view.tilt !== target.tilt || view.zoom !== target.zoom || view.center[0] !== target.center[0] || view.center[1] !== target.center[1];
-    if (moving) schedule();
+    if (moving || morph) schedule();
     else last = 0;
   }
 
@@ -231,8 +245,9 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
   }
 
   // ---------------------------------------------------------------- layout and scene building
-  function relayout() {
+  function relayout(animate = false) {
     if (disposed) return;
+    const before = layout;
     nodes = new Map(opts.nodes.map((n) => [n.id, n]));
     // While a search is on, the hit count takes the caption's place: it is measured with the title, so the
     // heart holds it, and it is about as wide as the caption it replaces, so no region gets folded away by a search.
@@ -240,6 +255,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     const regions = hits ? opts.regions.map((r) => (hits.get(r.id) ? { ...r, caption: strings.hits(hits.get(r.id)!) } : r)) : opts.regions;
     layout = layoutCanopy({ regions, nodes: opts.nodes }, { width: screen.width, height: screen.height, inset: screen.inset }, measure, {
       focus,
+      areaBoost: opts.highlight instanceof Map ? (searchBoost(opts.regions, opts.nodes, opts.highlight) ?? undefined) : undefined,
       previous: layout,
       params: opts.params,
       more: strings.more,
@@ -248,21 +264,78 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     neighbours = linkNeighbours(opts.links ?? []);
     view = clampView(view, layout.params);
     target = clampView(target, layout.params);
-    build();
+    if (animate && before && !reduced()) startMorph(before, layout);
+    else {
+      endMorph();
+      build();
+    }
   }
 
-  function build() {
+  function startMorph(from: CanopyLayout, to: CanopyLayout) {
+    // A morph that is still running hands over its leaves; the new one starts from its target layout.
+    if (morph?.old) disposeLeaves(morph.old);
+    const old = leaves;
+    if (old) for (const m of Object.values(old.meshes)) m.removeFromParent();
+    morph = null;
+    const sticks = (l: CanopyLayout) => 2 * l.regions.length + l.tufts.length;
+    build(frameOf(from), Math.max(sticks(from), sticks(to)));
+    morph = { from, to, start: performance.now(), old };
+    if (old && world) for (const m of Object.values(old.meshes)) world.add(m);
+    if (leaves) for (const m of Object.values(leaves.meshes)) m.visible = false;
+    shown = frameOf(from);
+    paintLeaves();
+    schedule();
+  }
+
+  /** One step of the morph: cells, crowns and trunks follow the eased frame; leaves shrink, then regrow. */
+  function morphStep(now: number) {
+    if (!morph || !layout) return;
+    const elapsed = now - morph.start;
+    if (elapsed >= MORPH.duration) {
+      endMorph();
+      if (crowns) crownBuffers(frameOf(layout), layout.params, theme, crowns);
+      if (ground) placeTrunks(ground.trunks, frameOf(layout), layout.params);
+      paintLeaves();
+      return;
+    }
+    shown = interpolateLayout(morph.from, morph.to, bloomEase(elapsed / MORPH.duration));
+    if (crowns) crownBuffers(shown, layout.params, theme, crowns);
+    if (ground) placeTrunks(ground.trunks, shown, layout.params);
+    if (morph.old && elapsed >= MORPH.shrink) {
+      disposeLeaves(morph.old);
+      morph.old = null;
+      if (leaves) for (const m of Object.values(leaves.meshes)) m.visible = true;
+    }
+    paintLeaves();
+  }
+
+  function endMorph() {
+    if (!morph) return;
+    if (morph.old) disposeLeaves(morph.old);
+    if (leaves) for (const m of Object.values(leaves.meshes)) m.visible = true;
+    morph = null;
+    shown = null;
+  }
+
+  function disposeLeaves(set: LeafBuffers) {
+    // Adding them to a throwaway group takes them out of the scene first.
+    disposeObject(new THREE.Group().add(...Object.values(set.meshes)));
+  }
+
+  function build(start: CanopyFrame | null = null, trunkCapacity = 0) {
     if (!layout) return;
     if (world) {
       scene.remove(world);
       disposeObject(world);
     }
     world = new THREE.Group();
-    crowns = crownBuffers(frameOf(layout), layout.params, theme);
+    const at = start ?? frameOf(layout);
+    crowns = crownBuffers(at, layout.params, theme);
     world.add(crowns.mesh, crowns.lines);
     leaves = leafBuffers(layout, nodes, theme);
     for (const m of Object.values(leaves.meshes)) world.add(m);
-    world.add(groundBuffers(layout, theme));
+    ground = groundBuffers(at, layout.params, theme, trunkCapacity);
+    world.add(ground.group);
     scene.add(world);
     buildLabels();
     // New labels start in place, not stacked at the corner until the next frame.
@@ -324,41 +397,49 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
   }
 
   function placeLabels(pr: Projection) {
+    // Mid-morph, titles ride on the hearts of the frame on screen; topic names wait for the new layout.
+    const hearts = shown ? new Map(shown.regions.map((r) => [r.id, r.heart])) : null;
     for (const l of labels) {
-      const [x, y] = toScreen(pr, l.at[0], l.at[1], l.at[2]);
-      let scale = 1;
+      let at = l.at;
+      let room = l.room;
       let show = true;
-      if (l.kind === "title") scale = titleScale(l.room, pr.z, l.size.width, l.size.height, view.tilt);
-      else show = view.zoom >= l.need - 1e-6;
+      if (hearts && l.kind === "title") {
+        const h = hearts.get(l.id);
+        if (h && h.r > 0) [at, room] = [[h.c[0], 0, h.c[1]], h.r];
+        else show = false;
+      }
+      const [x, y] = toScreen(pr, at[0], at[1], at[2]);
+      let scale = 1;
+      if (l.kind === "title") scale = titleScale(room, pr.z, l.size.width, l.size.height, view.tilt);
+      else show = !morph && view.zoom >= l.need - 1e-6;
       l.el.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) translate(-50%, -50%) scale(${scale.toFixed(3)})`;
       l.el.style.opacity = show ? "1" : "0";
     }
   }
 
   function paintLeaves() {
-    if (!leaves) return;
+    // During a morph the old leaves shrink to nothing first, then the new ones regrow at their slots.
+    const elapsed = morph ? performance.now() - morph.start : Infinity;
+    const set = morph?.old ?? leaves;
+    if (!set) return;
+    const scaleOf = morph?.old ? () => Math.max(0, 1 - elapsed / MORPH.shrink) : morph ? (ref: LeafRef) => regrowOf(elapsed, ref.node.rank ?? 0.5) : () => 1;
     const hl = opts.highlight;
     const near = selected ? new Set([selected, ...(neighbours.get(selected) ?? [])]) : null;
     const c = new THREE.Color();
     const m = new THREE.Matrix4();
-    const grow = new THREE.Matrix4();
-    for (const ref of leaves.refs.values()) {
-      const mesh = leaves.meshes[ref.shape];
+    const size = new THREE.Matrix4();
+    for (const ref of set.refs.values()) {
+      const mesh = set.meshes[ref.shape];
       const lit = (!hl || hl.has(ref.node.id)) && (!near || near.has(ref.node.id)) && ref.node.state !== "muted";
       c.copy(ref.color);
       if (!lit) c.lerp(ref.tone, DIM);
       mesh.setColorAt(ref.index, c);
-      if (hover?.type === "node" && hover.id === ref.node.id) {
-        // Grow 1.3x about the leaf centre.
-        const pos = new THREE.Vector3().setFromMatrixPosition(ref.base);
-        grow
-          .makeTranslation(pos.x, pos.y, pos.z)
-          .multiply(new THREE.Matrix4().makeScale(1.3, 1.3, 1.3))
-          .multiply(new THREE.Matrix4().makeTranslation(-pos.x, -pos.y, -pos.z));
-        mesh.setMatrixAt(ref.index, m.multiplyMatrices(grow, ref.base));
-      } else mesh.setMatrixAt(ref.index, ref.base);
+      // Scaled about the leaf centre (the origin of its own frame); a hovered leaf grows 1.3x.
+      const k = scaleOf(ref) * (hover?.type === "node" && hover.id === ref.node.id ? 1.3 : 1);
+      if (k === 1) mesh.setMatrixAt(ref.index, ref.base);
+      else mesh.setMatrixAt(ref.index, m.multiplyMatrices(ref.base, size.makeScale(k, k, k)));
     }
-    for (const mesh of Object.values(leaves.meshes)) {
+    for (const mesh of Object.values(set.meshes)) {
       mesh.instanceMatrix.needsUpdate = true;
       if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     }
@@ -367,7 +448,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
 
   // ---------------------------------------------------------------- focus ring
   function drawRing(pr: Projection) {
-    const item = treeItem ?? (selected ? nodeItem(selected) : null);
+    const item = morph ? null : (treeItem ?? (selected ? nodeItem(selected) : null));
     const pts = item ? outline(item, pr) : null;
     if (!pts || pts.length < 3) {
       ring.setAttribute("d", "");
@@ -449,11 +530,23 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     if (id === focus) return;
     focus = id;
     opts.onFocusChange?.(id);
-    relayout();
-    // The lens shows its topic names at the overview zoom.
-    setTarget({ zoom: 1, center: [0, 0] });
+    relayout(true);
+    setTarget(lensView());
     const r = id ? layout?.regions.find((x) => x.id === id) : null;
     live.textContent = r ? strings.regionSummary(r.label, r.count, r.tufts.length) : strings.overview;
+  }
+
+  /**
+   * Where the view goes when the lens opens or closes. The lens shows its topic names at once: at the overview
+   * zoom when its tables have room, else zoomed onto the region just as far as the last name needs (at most 1.6x;
+   * beyond that the names keep waiting for the zoom, as everywhere else).
+   */
+  function lensView(): Partial<View> {
+    const r = focus && layout ? layout.regions.find((x) => x.id === focus) : null;
+    if (!r || !layout) return { zoom: 1, center: [0, 0] };
+    const need = Math.max(1, ...layout.tufts.filter((t) => t.region === r.id && t.label && Number.isFinite(t.labelZoom)).map((t) => t.labelZoom));
+    if (need <= 1 || need > 1.6) return { zoom: 1, center: [0, 0] };
+    return viewOn(target, screen, layout.params, r.c[0], 0, r.c[1], need * 1.002);
   }
 
   function announce(item: TreeItem) {
@@ -709,6 +802,8 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
       opts = { ...opts, ...next };
       let needLayout = false;
       let needBuild = false;
+      let animate = false;
+      let focusMoved = false;
       if (next.theme && JSON.stringify(next.theme) !== JSON.stringify(prev.theme)) {
         theme = resolveTheme(opts.theme);
         renderer.setClearColor(theme.paper);
@@ -738,15 +833,20 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
       if ("focus" in next && (next.focus ?? null) !== focus) {
         focus = next.focus ?? null;
         needLayout = true;
-        setTarget({ zoom: 1, center: [0, 0] });
+        animate = true;
+        focusMoved = true;
       }
       // Compared by content: a new Set or Map with the same hits per render must not relayout or reset the view.
       const highlightChanged = "highlight" in next && !sameHighlight(next.highlight ?? null, prev.highlight ?? null);
-      if (highlightChanged) needLayout = true;
+      if (highlightChanged) {
+        needLayout = true;
+        animate = true;
+      }
       if (needLayout) {
         regionNeighbourMap = null;
-        relayout();
+        relayout(animate);
       } else if (needBuild) paintLeaves();
+      if (focusMoved) setTarget(lensView());
       if ("selected" in next && (next.selected ?? null) !== selected) {
         selected = next.selected ?? null;
         paintLeaves();
@@ -771,7 +871,8 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
       if (nodes.has(id)) select(id);
     },
     resetView,
-    checkGuarantees: () => (layout ? checkGuarantees(layout) : []),
+    // Mid-morph the frame on screen is checked: the guarantees hold on every frame, not just at rest.
+    checkGuarantees: () => (!layout ? [] : morph && shown ? checkFrame(shown, layout) : checkGuarantees(layout)),
     screenOf(id) {
       if (!layout) return null;
       const pr = currentProjection();
@@ -786,6 +887,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     dispose() {
       disposed = true;
       if (raf) cancelAnimationFrame(raf);
+      endMorph();
       if (resizeTimer) clearTimeout(resizeTimer);
       ro?.disconnect();
       if (world) disposeObject(world);
