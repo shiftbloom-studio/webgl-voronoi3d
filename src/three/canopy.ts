@@ -8,7 +8,7 @@ import { fitZoom } from "../core/camera.js";
 import { type Violation, checkFrame, checkGuarantees, leafRing, titleScale } from "../core/check.js";
 import { type Vec2, contains } from "../core/geometry.js";
 import { layoutCanopy, regionNeighbours, resolveParams } from "../core/layout.js";
-import { type CanopyFrame, frameOf, interpolateLayout } from "../core/morph.js";
+import { type CanopyFrame, frameOf, interpolateLayout, layoutAt } from "../core/morph.js";
 import { MORPH, bloomEase, regrowOf, searchBoost } from "../core/motion.js";
 import { type CorridorGraph, type RhizomeLayout, corridorGraph, routeRhizome } from "../core/rhizome.js";
 import type { CanopyLayout, HubInput, Inset, LeafLayout, LinkInput, Measure, NodeInput, Params, RegionInput, TuftLayout } from "../core/types.js";
@@ -302,7 +302,8 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
   // ---------------------------------------------------------------- layout and scene building
   function relayout(animate = false) {
     if (disposed) return;
-    const before = layout;
+    // A morph that is still running hands over where it is now, so the next one turns from there (no jump).
+    const before = morph && layout ? layoutAt(morph.from, morph.to, bloomEase(Math.min(1, (performance.now() - morph.start) / MORPH.duration))) : layout;
     nodes = new Map(opts.nodes.map((n) => [n.id, n]));
     // While a search is on, the hit count takes the caption's place: it is measured with the title, so the
     // heart holds it, and it is about as wide as the caption it replaces, so no region gets folded away by a search.
@@ -327,7 +328,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
   }
 
   function startMorph(from: CanopyLayout, to: CanopyLayout) {
-    // A morph that is still running hands over its leaves; the new one starts from its target layout.
+    // A morph that is still running hands over its leaves; `from` is where its cells were (layoutAt).
     if (morph?.old) disposeLeaves(morph.old);
     const old = leaves;
     if (old) for (const m of Object.values(old.meshes)) m.removeFromParent();

@@ -57,10 +57,26 @@ const sameTufts = (a: RegionLayout, b: RegionLayout) => a.sub.ids.length === b.s
  * changed) cannot be blended and jump at k = 0.5; so does a single region whose topics changed.
  */
 export function interpolateLayout(a: CanopyLayout, b: CanopyLayout, k: number): CanopyFrame {
+  return blend(a, b, k).frame;
+}
+
+/**
+ * The layout a morph from `a` to `b` shows at position k, as a layout of its own: what a new morph starts
+ * from when it interrupts a running one, so the canopy turns towards the new target instead of jumping to the
+ * old one first. Its frame is the frame `interpolateLayout(a, b, k)` draws. Leaves stay those of the nearer end.
+ */
+export function layoutAt(a: CanopyLayout, b: CanopyLayout, k: number): CanopyLayout {
+  return blend(a, b, k).layout;
+}
+
+function blend(a: CanopyLayout, b: CanopyLayout, k: number): { frame: CanopyFrame; layout: CanopyLayout } {
   const t = Math.min(1, Math.max(0, k));
-  if (t === 0) return frameOf(a, 0);
-  if (t === 1) return frameOf(b, 1);
-  if (!sameRegions(a, b)) return frameOf(t < 0.5 ? a : b, t);
+  if (t === 0) return { frame: frameOf(a, 0), layout: a };
+  if (t === 1) return { frame: frameOf(b, 1), layout: b };
+  if (!sameRegions(a, b)) {
+    const near = t < 0.5 ? a : b;
+    return { frame: frameOf(near, t), layout: near };
+  }
   const p = b.params;
 
   const ids = a.regions.map((r) => r.id);
@@ -81,13 +97,19 @@ export function interpolateLayout(a: CanopyLayout, b: CanopyLayout, k: number): 
 
   const regions: FrameRegion[] = [];
   const tufts: FrameTuft[] = [];
+  const midRegions: RegionLayout[] = [];
   ids.forEach((id, i) => {
     const ra = a.regions[i]!;
     const rb = b.regions[i]!;
     const poly = insetPoly(cells[i]!, p.gapRegion / 2);
-    if (poly.length < 3) return;
+    if (poly.length < 3) {
+      midRegions.push(t < 0.5 ? ra : rb);
+      return;
+    }
     const circle = incircle(poly);
     const base = { id, label: rb.label, caption: rb.caption, poly, tone: rb.tone, titleSize: rb.titleSize };
+    const mid = (src: RegionLayout, sub: Placed, tableRadius: number[], titleDisc: number, heart: HeartLayout) =>
+      midRegions.push({ ...src, cell: cells[i]!, poly, c: circle.c, r: circle.r, titleDisc, heart, sub: { ids: src.sub.ids, sites: sub.sites, weights: sub.weights, tableRadius } });
 
     if (!sameTufts(ra, rb)) {
       // The topics changed: the region moves with the frame, its inside jumps halfway.
@@ -96,7 +118,9 @@ export function interpolateLayout(a: CanopyLayout, b: CanopyLayout, k: number): 
       const sub = place(src, circle.c, circle.r, src.sub.sites, src.sub.weights);
       fitSub(sub, poly, shares(src), src.titleDisc, p.gapTuft);
       tufts.push(...subTufts(src, sub, poly, from === a ? tuftA : tuftB, (j) => src.sub.tableRadius[j]!, p));
-      regions.push({ ...base, heart: heartOf(sub, poly, p.gapTuft), tufts: src.tufts });
+      const heart = heartOf(sub, poly, p.gapTuft);
+      regions.push({ ...base, heart, tufts: src.tufts });
+      mid(src, sub, src.sub.tableRadius, src.titleDisc, heart);
       return;
     }
 
@@ -115,10 +139,26 @@ export function interpolateLayout(a: CanopyLayout, b: CanopyLayout, k: number): 
       Math.max(ra.titleDisc, rb.titleDisc),
       p.gapTuft,
     );
-    tufts.push(...subTufts(rb, sub, poly, tuftB, (j) => lerp(ra.sub.tableRadius[j]!, rb.sub.tableRadius[j]!, t), p));
-    regions.push({ ...base, heart: heartOf(sub, poly, p.gapTuft), tufts: rb.tufts });
+    const tableRadius = rb.sub.tableRadius.map((x, j) => lerp(ra.sub.tableRadius[j]!, x, t));
+    tufts.push(...subTufts(rb, sub, poly, tuftB, (j) => tableRadius[j]!, p));
+    const heart = heartOf(sub, poly, p.gapTuft);
+    regions.push({ ...base, heart, tufts: rb.tufts });
+    mid(rb, sub, tableRadius, Math.max(ra.titleDisc, rb.titleDisc), heart);
   });
-  return { k: t, regions, tufts };
+  // The tufts of the layout in between: where the frame draws them, with the leaves of the nearer end.
+  const near = t < 0.5 ? tuftA : tuftB;
+  const midTufts = tufts.map((ft) => {
+    const src = near.get(ft.id) ?? tuftB.get(ft.id) ?? tuftA.get(ft.id)!;
+    return { ...src, poly: ft.poly, crown: ft.crown, tableRadius: ft.tableRadius };
+  });
+  const layout: CanopyLayout = {
+    ...b,
+    regions: midRegions,
+    tufts: midTufts,
+    sites: Object.fromEntries(ids.map((id, i) => [id, sites[i]!])),
+    weights: Object.fromEntries(ids.map((id, i) => [id, weights[i]!])),
+  };
+  return { frame: { k: t, regions, tufts }, layout };
 }
 
 /** Share of the region's area that each cell of its sub-diagram has in the layout. */
