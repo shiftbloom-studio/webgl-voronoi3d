@@ -234,3 +234,35 @@ test("a second lens mid-morph hands over the moving canopy, and nothing hides an
   await expect.poll(() => page.evaluate(() => window.__canopy!.layout?.focus)).toBe("kitchen");
   expect(await violations(page)).toEqual([]);
 });
+
+test("the lens lists the region's notes in its heart, clear of every other label, and a click selects one", async ({ page }, info) => {
+  await page.goto("/?motion=0&focus=home");
+  await page.waitForFunction(() => window.__canopy?.layout?.focus === "home");
+  const items = page.locator("[data-node]:visible");
+  await expect(items.first()).toBeVisible();
+  expect(await items.count()).toBeGreaterThan(1);
+  expect(await violations(page)).toEqual([]);
+  for (const az of [0, 90, 200]) {
+    await page.evaluate((a) => window.__canopy!.setView({ azimuth: (a * Math.PI) / 180 }, false), az);
+    const rects = await page.evaluate(() =>
+      [...document.querySelectorAll<HTMLElement>("[aria-hidden=true] > div")]
+        .filter((el) => getComputedStyle(el).opacity !== "0" && el.textContent && el.getBoundingClientRect().width > 0)
+        .map((el) => el.getBoundingClientRect())
+        .map((r): [number, number, number, number] => [r.left, r.top, r.right, r.bottom]),
+    );
+    for (let i = 0; i < rects.length; i++)
+      for (let j = i + 1; j < rects.length; j++) {
+        const [a, b] = [rects[i]!, rects[j]!];
+        expect(a[0] < b[2] - 0.5 && b[0] < a[2] - 0.5 && a[1] < b[3] - 0.5 && b[1] < a[3] - 0.5).toBe(false);
+      }
+  }
+  await info.attach("lens with reading list", { body: await page.screenshot(), contentType: "image/png" });
+  const first = items.first();
+  const label = (await first.textContent())!;
+  await first.click();
+  await expect(page.locator("[aria-live]")).toContainText(`${label}, in home`);
+  // Escape steps back one thing at a time: the hover (the pointer is still on the list), the selection, the lens.
+  for (let i = 0; i < 3; i++) await page.keyboard.press("Escape");
+  await expect.poll(() => page.evaluate(() => window.__canopy!.layout?.focus ?? null)).toBeNull();
+  await expect(page.locator("[data-node]")).toHaveCount(0);
+});

@@ -34,6 +34,8 @@ export function resolveParams(p?: Partial<Params>): Params {
 }
 
 const FOCUS_SHARE_MAX = 0.72;
+/** Share of the focused region that its heart gets in the lens, for the title and the reading list under it. */
+const LENS_HEART = 0.22;
 
 const byId = (a: { id: string }, b: { id: string }) => Number(a.id > b.id) - Number(a.id < b.id);
 
@@ -275,6 +277,8 @@ export function layoutCanopy(input: { regions: RegionInput[]; nodes: NodeInput[]
       }
       const heartNeed = discs[i]!;
       let heartTarget = Math.PI * heartNeed ** 2 * 1.3;
+      // In the lens the heart also holds a reading list of the region's notes under its title.
+      if (focused) heartTarget = Math.max(heartTarget, Math.abs(polyArea(poly)) * LENS_HEART);
       const childCounts = children.map((c) => (local.get(c.id)?.length ?? 0) + 2);
       const labelSizes = children.map((c) => (c.label ? measure(c.label, "topic") : null));
       const tableNeed = labelSizes.map((m) => (m ? labelDisc(m.width, m.height, viewport, promised, p) * 1.05 : 0));
