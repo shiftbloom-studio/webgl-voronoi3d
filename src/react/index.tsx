@@ -58,7 +58,7 @@ export interface Voronoi3DProps {
   ref?: Ref<Voronoi3DHandle>;
 }
 
-export function Voronoi3D(props: Voronoi3DProps) {
+export function Voronoi3D(props: Voronoi3DProps): ReactNode {
   const host = useRef<HTMLDivElement>(null);
   const canopy = useRef<Canopy | null>(null);
   const latest = useRef(props);
