@@ -44,7 +44,8 @@ const lerpWeight = (a: number, b: number, k: number) => lerp(Math.sqrt(Math.max(
 export function frameOf(layout: CanopyLayout, k = 0): CanopyFrame {
   return {
     k,
-    regions: layout.regions.map((r) => ({ id: r.id, label: r.label, caption: r.caption, poly: r.poly, tone: r.tone, titleSize: r.titleSize, heart: r.heart, tufts: r.tufts })),
+    // A region squeezed to nothing in a layout between two others (layoutAt) has no polygon and is not drawn.
+    regions: layout.regions.filter((r) => r.poly.length >= 3).map((r) => ({ id: r.id, label: r.label, caption: r.caption, poly: r.poly, tone: r.tone, titleSize: r.titleSize, heart: r.heart, tufts: r.tufts })),
     tufts: layout.tufts.map((t) => ({ id: t.id, region: t.region, label: t.label, poly: t.poly, crown: t.crown, labelSize: t.labelSize, tableRadius: t.tableRadius })),
   };
 }
@@ -115,8 +116,10 @@ function blend(a: CanopyLayout, b: CanopyLayout, k: number): { frame: CanopyFram
     const poly = insetPoly(cells[i]!, p.gapRegion / 2);
     if (poly.length < 3) {
       // A cell squeezed to nothing is not drawn in this frame. The layout in between keeps the nearer end's region
-      // so the next morph has a region to start from; it then grows from that end, not from the empty cell.
-      midRegions.push(t < 0.5 ? ra : rb);
+      // (its frame of reference and topics) so the next morph has a region to start from, but with this frame's
+      // empty cell: it is not drawn there either, and grows from nothing when the next morph opens it again.
+      const near = t < 0.5 ? ra : rb;
+      midRegions.push({ ...near, cell: cells[i]!, poly: [], heart: { c: near.heart.c, r: 0, poly: [] } });
       return;
     }
     const circle = incircle(poly);
@@ -180,7 +183,8 @@ function shares(r: RegionLayout): number[] {
   let out = shareCache.get(r);
   if (!out) {
     const total = Math.abs(polyArea(r.poly));
-    out = powerCells(r.poly, r.sub.sites, r.sub.weights).map((c) => (c.length ? Math.abs(polyArea(c)) : 0) / total);
+    // A region with no polygon (squeezed out in a layout between two others) starts from equal shares.
+    out = total > 0 ? powerCells(r.poly, r.sub.sites, r.sub.weights).map((c) => (c.length ? Math.abs(polyArea(c)) : 0) / total) : r.sub.sites.map(() => 1 / r.sub.sites.length);
     shareCache.set(r, out);
   }
   return out;

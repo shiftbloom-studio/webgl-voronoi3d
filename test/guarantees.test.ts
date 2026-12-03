@@ -156,6 +156,8 @@ describe("lens", () => {
       // One interruption: a tuft squeezed out of its region mid-morph (seed 7), a region thinned by a passing site (seed 21).
       [["health", "garden"], [0.05]],
       [["garden", "finance"], [0.7]],
+      // Kitchen squeezed to nothing at the second handover (seed 7): the layout in between must not draw it.
+      [["garden", "finance", "inbox"], [0.3, 0.5]],
       [["finance", "home", null], [0.5, 0.05]],
       [["home", "garden", null], [0.05, 0.5]],
       [["home", "garden", null], [0.8, 0.05]],
@@ -163,7 +165,7 @@ describe("lens", () => {
       [["garden", "garden", "library"], [0.05, 0.5]],
     ];
     for (const vp of [{ width: 800, height: 800 }, { width: 1280, height: 800 }]) {
-      for (const seed of vp.width === 800 ? [21, 99] : [7, 21]) {
+      for (const seed of vp.width === 800 ? [7, 21, 99] : [7, 21]) {
         const d = grove(seed);
         for (const [foci, at] of chains) {
           let from = layoutCanopy(d, vp, measure);
