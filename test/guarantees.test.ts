@@ -153,6 +153,9 @@ describe("lens", () => {
     const chains: [(string | null)[], number[]][] = [
       // Both interruptions early: seeded from the old targets instead, cells passed through each other here.
       [["finance", "home", null], [0.05, 0.05]],
+      // One interruption: a tuft squeezed out of its region mid-morph (seed 7), a region thinned by a passing site (seed 21).
+      [["health", "garden"], [0.05]],
+      [["garden", "finance"], [0.7]],
       [["finance", "home", null], [0.5, 0.05]],
       [["home", "garden", null], [0.05, 0.5]],
       [["home", "garden", null], [0.8, 0.05]],
@@ -160,7 +163,7 @@ describe("lens", () => {
       [["garden", "garden", "library"], [0.05, 0.5]],
     ];
     for (const vp of [{ width: 800, height: 800 }, { width: 1280, height: 800 }]) {
-      for (const seed of vp.width === 800 ? [21, 99] : [7]) {
+      for (const seed of vp.width === 800 ? [21, 99] : [7, 21]) {
         const d = grove(seed);
         for (const [foci, at] of chains) {
           let from = layoutCanopy(d, vp, measure);
@@ -178,7 +181,7 @@ describe("lens", () => {
         }
       }
     }
-  }, 120_000);
+  }, 240_000);
 
   it("morph frames are cheap enough to compute every animation frame", () => {
     const lens = layoutCanopy(data, viewport, measure, { focus: "library", previous: overview });
