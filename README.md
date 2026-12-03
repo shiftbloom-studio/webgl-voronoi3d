@@ -2,7 +2,7 @@
 
 Explore large graphs as named 3D Voronoi territories in WebGL. Related nodes gather into territories, each territory gets a name and a cell, and no cell or label is ever hidden behind another.
 
-> Early development. The core layout engine, the three.js renderer, the React component and the lens morph are in; the rhizome layer and the time dial follow.
+> Early development. The core layout engine, the three.js renderer, the React component, the lens morph, the rhizome layer and the time dial are in.
 
 ## Install
 
@@ -71,17 +71,28 @@ import { Voronoi3D } from "@shiftbloom-studio/webgl-voronoi3d/react";
   highlight={searchHits} // Set or Map of node ids
   inset={{ top: 0, right: 360, bottom: 0, left: 0 }}
   renderTooltip={(hit) => <Tip id={hit.id} />}
-  ref={handle} // { flyTo, resetView, setView, checkGuarantees, layout, view }
+  ref={handle} // { flyTo, resetView, setView, screenOf, checkGuarantees, layout, rhizome, view }
 />;
 ```
 
 Opening or leaving the lens, and a new search, morph the canopy: cells and crowns move through valid frames (600 ms; a jump with reduced motion), leaves shrink away and regrow at their new slots. Pass `highlight` as a `Map` of node id to weight and the regions with hits grow (`searchBoost`, no region beyond 40 % of the shares); a `Set` only dims.
 
+## Below ground
+
+Pass `hubs` (things several regions share, `{ id, label, weight?, regions }`) and `links` (`{ source, target }` between node or hub ids). `routeRhizome` places each hub on a junction of the corridors between regions and routes its runners along those corridors, so the network is planar and shared stretches bundle into one thicker strand; hubs that find no free junction are listed in `dropped`. The depth dial (`depth` 0 to 1, `d` on the canvas) fades the canopy and brings up the footprints, the runners and the hub names; below the middle titles move to the trunk bases. Hub names go through a greedy solver and stay hidden rather than overlap anything. Selecting a node draws its links as routes: down its branch and trunk, along the corridors, up the other trunk.
+
+Nodes with `state: "fallen"` (replaced, superseded) lie flat on the ground inside their region's footprint, as leaf litter; below ground they stay solid and can be picked. The time dial (`time`) hides every node whose `t` is above the cut. The layout does not change with it, so nothing moves while scrubbing.
+
+```tsx
+<Voronoi3D regions={regions} nodes={nodes} hubs={hubs} links={links} depth={depth} onDepthChange={setDepth} time={time} />
+<input type="range" min={0} max={1} step={0.01} value={depth} onChange={(e) => setDepth(+e.target.value)} aria-label="Depth" />
+```
+
 The component fills its parent. Every stateful prop works controlled (value plus callback) or uncontrolled (`defaultFocus`, `defaultSelected`, `defaultView`). Keep `regions` and `nodes` referentially stable (for example with `useMemo`); a new array means a new layout. Peer dependencies: `react >= 19` and `three >= 0.170`.
 
 Without React, `createCanopy(container, options)` from `@shiftbloom-studio/webgl-voronoi3d/three` takes the same options and returns the same handle plus `update(options)` and `dispose()`.
 
-Controls: drag to turn and tilt, wheel or pinch to zoom at the pointer, right drag or shift drag to pan, click a title to open the lens on its region (again, or Esc, to close it), click a leaf to select it, double click to fly to a topic. Keys on the canvas: `+` `-` zoom, `q` `e` turn, `r` `f` tilt, `0` reset, arrows step to the neighbouring region, Enter opens it. The canvas is hidden from assistive technology; an outline tree (regions, topics, nodes) with WAI-ARIA tree keys mirrors it and drives the lens and the selection (`showOutline` shows it as a panel). The view renders only on input or while it settles.
+Controls: drag to turn and tilt, wheel or pinch to zoom at the pointer, right drag or shift drag to pan, click a title to open the lens on its region (again, or Esc, to close it), click a leaf to select it, double click to fly to a topic; below ground, click a hub to select it. Keys on the canvas: `+` `-` zoom, `q` `e` turn, `r` `f` tilt, `0` reset, `d` depth, arrows step to the neighbouring region, Enter opens it. The canvas is hidden from assistive technology; an outline tree (regions, topics, nodes) with WAI-ARIA tree keys mirrors it and drives the lens and the selection (`showOutline` shows it as a panel). The view renders only on input or while it settles.
 
 ## Development
 

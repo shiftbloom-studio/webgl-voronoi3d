@@ -118,3 +118,90 @@ test("weighted search hits open the canopy where they are", async ({ page }) => 
   await expect.poll(radius).toBeGreaterThan(before * 1.1);
   expect(await violations(page)).toEqual([]);
 });
+
+test("below ground: hubs on junctions, names never overlap, a click selects a hub", async ({ page }, info) => {
+  await page.goto("/?motion=0&depth=1");
+  await page.waitForFunction(() => Boolean(window.__canopy?.rhizome));
+  expect((await page.evaluate(() => window.__canopy!.rhizome!.hubs.length)) > 0).toBe(true);
+  for (const az of [0, 90, 200]) {
+    await page.evaluate((a) => window.__canopy!.setView({ azimuth: (a * Math.PI) / 180 }, false), az);
+    const rects = await page.evaluate(() =>
+      [...document.querySelectorAll<HTMLElement>("[aria-hidden=true] > div")]
+        .filter((el) => getComputedStyle(el).opacity !== "0" && el.textContent)
+        .map((el) => el.getBoundingClientRect())
+        .map((r): [number, number, number, number] => [r.left, r.top, r.right, r.bottom]),
+    );
+    expect(rects.length).toBeGreaterThan(11);
+    for (let i = 0; i < rects.length; i++)
+      for (let j = i + 1; j < rects.length; j++) {
+        const [a, b] = [rects[i]!, rects[j]!];
+        expect(a[0] < b[2] - 0.5 && b[0] < a[2] - 0.5 && a[1] < b[3] - 0.5 && b[1] < a[3] - 0.5).toBe(false);
+      }
+  }
+  await info.attach("below ground", { body: await page.screenshot(), contentType: "image/png" });
+  const hub = await page.evaluate(() => {
+    const c = window.__canopy as unknown as { rhizome: { hubs: { id: string }[] }; screenOf(id: string): { x: number; y: number } | null };
+    const h = c.rhizome.hubs[0]!;
+    return { id: h.id, at: c.screenOf(h.id) };
+  });
+  expect(hub.at).not.toBeNull();
+  await page.mouse.click(hub.at!.x, hub.at!.y);
+  await expect(page.locator("[aria-live]")).toContainText(/shared by \d+ regions?/);
+});
+
+test("the d key toggles the depth dial", async ({ page }) => {
+  await page.locator("canvas").focus();
+  await page.keyboard.press("d");
+  await expect(page.getByRole("slider", { name: "Depth" })).toHaveValue("1");
+  await page.keyboard.press("d");
+  await expect(page.getByRole("slider", { name: "Depth" })).toHaveValue("0");
+});
+
+test("the time dial hides what has not grown yet, without moving anything", async ({ page }, info) => {
+  const polys = () => page.evaluate(() => JSON.stringify(window.__canopy!.layout!.regions.map((r) => r.poly)));
+  const before = await polys();
+  await page.getByRole("slider", { name: "Time" }).fill("0.2");
+  // Nothing moves while scrubbing: the layout is the same.
+  expect(await polys()).toBe(before);
+  const late = await page.evaluate(() => {
+    const n = window.__data!.nodes.find((x) => (x.t ?? 0) > 0.6 && x.state !== "fallen" && x.region.startsWith("library"))!;
+    const at = (window.__canopy as unknown as { screenOf(id: string): { x: number; y: number } | null }).screenOf(n.id)!;
+    return { label: n.label!, at };
+  });
+  await page.mouse.click(late.at.x, late.at.y);
+  // A leaf that has not grown yet cannot be picked: the click lands on its tuft (the lens) or on a grown neighbour, never on the note.
+  const live = page.locator("[aria-live]");
+  await expect(live).not.toBeEmpty();
+  await expect(live).not.toContainText(`${late.label},`);
+  await info.attach("time 0.2", { body: await page.screenshot(), contentType: "image/png" });
+  expect(await violations(page)).toEqual([]);
+});
+
+test("the outline tree lists the hubs below ground and takes the view down to one", async ({ page }) => {
+  await page.goto("/?motion=0");
+  await page.waitForFunction(() => Boolean(window.__canopy?.rhizome));
+  const below = page.getByRole("treeitem", { name: /^Below ground, \d+$/ });
+  await below.focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(below).toHaveAttribute("aria-expanded", "true");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("Enter");
+  await expect(page.locator("[aria-live]")).toContainText(/shared by \d+ regions?/);
+  await expect(page.getByRole("slider", { name: "Depth" })).toHaveValue("1");
+});
+
+test("selecting a fallen leaf takes the view below ground, where it lies", async ({ page }) => {
+  await page.goto("/?motion=0");
+  await page.waitForFunction(() => Boolean(window.__canopy?.layout));
+  const fallen = await page.evaluate(() => {
+    const layout = window.__canopy!.layout!;
+    const n = window.__data!.nodes.find((x) => x.state === "fallen" && layout.tufts.some((t) => t.label && t.leaves.some((l) => l.node === x.id)))!;
+    const t = layout.tufts.find((x) => x.leaves.some((l) => l.node === n.id))!;
+    return { id: n.id, label: n.label!, region: t.region, tuft: t.id };
+  });
+  await page.locator(`[data-key="region:${fallen.region}"] > span`).dispatchEvent("click");
+  await page.locator(`[data-key="topic:${fallen.tuft}"] > span`).dispatchEvent("click");
+  await page.locator(`[data-key="node:${fallen.id}"] > span`).dispatchEvent("click");
+  await expect(page.locator("[aria-live]")).toContainText(`${fallen.label},`);
+  await expect(page.getByRole("slider", { name: "Depth" })).toHaveValue("1");
+});

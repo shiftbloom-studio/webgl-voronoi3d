@@ -3,7 +3,7 @@
 // A seeded, made-up memory for the layout tests: regions of very different sizes, some with many
 // topics, some with none. No real content.
 
-import type { HubInput, Measure, NodeInput, RegionInput } from "../../src/index.js";
+import type { HubInput, LinkInput, Measure, NodeInput, RegionInput } from "../../src/index.js";
 import { seeded } from "../../src/index.js";
 
 const SPEC: [string, number, string[], boolean?][] = [
@@ -54,6 +54,27 @@ export function grove(seed = 7, scale = 1): { regions: RegionInput[]; nodes: Nod
     hubs.push({ id: `hub:${nm}`, label: nm, regions: [...touch], weight: 3 + Math.floor(rnd() * 30) });
   }
   return { regions, nodes, hubs };
+}
+
+/** Made-up links: each node to a few others (mostly in its own region), each hub to some nodes of its regions. */
+export function groveLinks(data: { nodes: NodeInput[]; hubs: HubInput[] }, seed = 7): LinkInput[] {
+  const rnd = seeded(seed * 31 + 1);
+  const links: LinkInput[] = [];
+  const top = (n: NodeInput) => n.region.split("/")[0]!;
+  const byTop = new Map<string, NodeInput[]>();
+  for (const n of data.nodes) (byTop.get(top(n)) ?? byTop.set(top(n), []).get(top(n))!).push(n);
+  for (const n of data.nodes) {
+    if (rnd() > 0.35) continue;
+    const near = byTop.get(top(n))!;
+    const other = rnd() < 0.7 ? near[Math.floor(rnd() * near.length)]! : data.nodes[Math.floor(rnd() * data.nodes.length)]!;
+    if (other.id !== n.id) links.push({ source: n.id, target: other.id, kind: "related" });
+  }
+  for (const h of data.hubs)
+    for (const r of h.regions) {
+      const pool = byTop.get(r) ?? [];
+      for (let i = 0; i < 3 && pool.length; i++) links.push({ source: h.id, target: pool[Math.floor(rnd() * pool.length)]!.id, kind: "mentions" });
+    }
+  return links;
 }
 
 /** Text sizes close to the renderer's fonts, without a DOM. */

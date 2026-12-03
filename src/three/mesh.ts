@@ -6,6 +6,7 @@
 import * as THREE from "three";
 import { type Vec2, incircle } from "../core/geometry.js";
 import type { CanopyFrame } from "../core/morph.js";
+import type { RhizomeLayout } from "../core/rhizome.js";
 import type { CanopyLayout, LeafLayout, NodeInput, Params } from "../core/types.js";
 import type { Theme } from "./theme.js";
 
@@ -113,6 +114,8 @@ export interface LeafRef {
   leaf: LeafLayout;
   node: NodeInput;
   shape: LeafShape;
+  /** Key of the instanced mesh it is drawn in: the shape, or `fallen:<shape>` for leaves on the ground. */
+  mesh: string;
   index: number;
   base: THREE.Matrix4;
   color: THREE.Color;
@@ -120,15 +123,20 @@ export interface LeafRef {
 }
 
 export interface LeafBuffers {
-  meshes: Record<LeafShape, THREE.InstancedMesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>>;
+  meshes: Record<string, THREE.InstancedMesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>>;
   refs: Map<string, LeafRef>;
+  /** Leaves on the crowns (fades with the depth dial). */
+  material: THREE.MeshBasicMaterial;
+  /** Fallen leaves on the ground (stays solid below ground). */
+  litter: THREE.MeshBasicMaterial;
 }
 
-/** One instanced mesh per leaf shape. Each leaf lies flat on its face, lifted a little along the normal. */
+/** One instanced mesh per leaf shape (and per shape on the ground). Each leaf lies flat on its face, lifted a little along the normal. */
 export function leafBuffers(layout: CanopyLayout, nodes: Map<string, NodeInput>, theme: Theme): LeafBuffers {
   const material = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
+  const litter = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
   const geometry: Record<LeafShape, THREE.BufferGeometry> = { leaf: almond(), diamond: new THREE.CircleGeometry(1, 4), seed: new THREE.CircleGeometry(1, 14) };
-  const groups: Record<LeafShape, LeafRef[]> = { leaf: [], diamond: [], seed: [] };
+  const groups = new Map<string, LeafRef[]>();
   const refs = new Map<string, LeafRef>();
   const regionTone = new Map(layout.regions.map((r) => [r.id, new THREE.Color(theme.tones[r.tone % 4])]));
   const ex = new THREE.Vector3();
@@ -142,38 +150,54 @@ export function leafBuffers(layout: CanopyLayout, nodes: Map<string, NodeInput>,
       const f = t.crown.facets[lf.facet]!;
       const k = shape === "seed" ? 0.62 : 1;
       const a = shape === "seed" ? lf.b : lf.a;
-      ex.set(f.nx, f.slope, f.ny).multiplyScalar((a / 2) * k);
-      ey.set(f.tx, 0, f.ty).multiplyScalar((lf.b / 2) * k);
-      ez.crossVectors(ex, ey).normalize();
-      if (ez.y < 0) ez.negate();
-      const m = new THREE.Matrix4().makeBasis(ex, ey, ez);
-      m.setPosition(lf.p[0] + ez.x * 0.06, lf.y + ez.y * 0.06, lf.p[1] + ez.z * 0.06);
+      let m: THREE.Matrix4;
+      if (node.state === "fallen") {
+        // Fallen (replaced) leaves lie flat on the ground under their own tuft: leaf litter inside the footprint.
+        ex.set(f.nx, 0, f.ny).multiplyScalar((a / 2) * k);
+        ey.set(f.tx, 0, f.ty).multiplyScalar((lf.b / 2) * k);
+        ez.crossVectors(ex, ey).normalize();
+        if (ez.y < 0) ez.negate();
+        m = new THREE.Matrix4().makeBasis(ex, ey, ez);
+        m.setPosition(lf.p[0], -layout.params.trunk + 0.08, lf.p[1]);
+      } else {
+        ex.set(f.nx, f.slope, f.ny).multiplyScalar((a / 2) * k);
+        ey.set(f.tx, 0, f.ty).multiplyScalar((lf.b / 2) * k);
+        ez.crossVectors(ex, ey).normalize();
+        if (ez.y < 0) ez.negate();
+        m = new THREE.Matrix4().makeBasis(ex, ey, ez);
+        m.setPosition(lf.p[0] + ez.x * 0.06, lf.y + ez.y * 0.06, lf.p[1] + ez.z * 0.06);
+      }
+      const key = node.state === "fallen" ? `fallen:${shape}` : shape;
+      const list = groups.get(key) ?? groups.set(key, []).get(key)!;
       const ref: LeafRef = {
         leaf: lf,
         node,
         shape,
-        index: groups[shape].length,
+        mesh: key,
+        index: list.length,
         base: m,
         color: new THREE.Color(node.color ?? theme.leaf),
         tone: regionTone.get(t.region) ?? new THREE.Color(theme.tones[0]),
       };
-      groups[shape].push(ref);
+      list.push(ref);
       refs.set(lf.node, ref);
     }
   }
-  const meshes = {} as LeafBuffers["meshes"];
-  for (const shape of ["leaf", "diamond", "seed"] as const) {
-    const list = groups[shape];
-    const mesh = new THREE.InstancedMesh(geometry[shape], material, Math.max(1, list.length));
+  const meshes: LeafBuffers["meshes"] = {};
+  for (const key of ["leaf", "diamond", "seed", "fallen:leaf", "fallen:diamond", "fallen:seed"]) {
+    const list = groups.get(key) ?? [];
+    const shape = key.replace("fallen:", "") as LeafShape;
+    // Every geometry is used by a canopy mesh; ground meshes share it, so disposing twice is harmless.
+    const mesh = new THREE.InstancedMesh(geometry[shape], key === shape ? material : litter, Math.max(1, list.length));
     mesh.count = list.length;
     for (const r of list) {
       mesh.setMatrixAt(r.index, r.base);
       mesh.setColorAt(r.index, r.color);
     }
     mesh.frustumCulled = false;
-    meshes[shape] = mesh;
+    meshes[key] = mesh;
   }
-  return { meshes, refs };
+  return { meshes, refs, material, litter };
 }
 
 export interface GroundBuffers {
@@ -244,4 +268,96 @@ export function disposeObject(o: THREE.Object3D) {
     if (Array.isArray(any.material)) any.material.forEach((m) => m.dispose());
     else any.material?.dispose();
   });
+}
+
+/** Instanced tubes between pairs of points: one cylinder per segment, with a ball at each joint so bends stay round. */
+function tubes(segments: [THREE.Vector3, THREE.Vector3, number][], material: THREE.MeshBasicMaterial): THREE.Group {
+  const group = new THREE.Group();
+  const sticks = new THREE.InstancedMesh(new THREE.CylinderGeometry(1, 1, 1, 8, 1, true), material, Math.max(1, segments.length));
+  const balls = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 8, 6), material, Math.max(1, segments.length * 2));
+  const m = new THREE.Matrix4();
+  const q = new THREE.Quaternion();
+  const yAxis = new THREE.Vector3(0, 1, 0);
+  let n = 0;
+  let k = 0;
+  for (const [a, b, r] of segments) {
+    const dir = b.clone().sub(a);
+    const len = dir.length();
+    if (len < 1e-6) continue;
+    q.setFromUnitVectors(yAxis, dir.normalize());
+    m.compose(a.clone().add(b).multiplyScalar(0.5), q, new THREE.Vector3(r, len, r));
+    sticks.setMatrixAt(n++, m);
+    for (const v of [a, b]) balls.setMatrixAt(k++, m.compose(v, new THREE.Quaternion(), new THREE.Vector3(r, r, r)));
+  }
+  sticks.count = n;
+  balls.count = k;
+  sticks.frustumCulled = false;
+  balls.frustumCulled = false;
+  group.add(sticks, balls);
+  return group;
+}
+
+export interface UnderBuffers {
+  group: THREE.Group;
+  footLines: THREE.LineSegments<THREE.BufferGeometry, THREE.LineBasicMaterial>;
+  runner: THREE.MeshBasicMaterial;
+  hub: THREE.MeshBasicMaterial;
+  /** World position and radius of each placed hub, in the order of `net.hubs`. */
+  hubs: { id: string; at: [number, number, number]; r: number }[];
+}
+
+/** Below ground (spec 6.2): region footprints, the runners in the corridors, and the hubs on their junctions. */
+export function underBuffers(layout: CanopyLayout, net: RhizomeLayout, theme: Theme): UnderBuffers {
+  const p = layout.params;
+  const groundY = -p.trunk;
+  const group = new THREE.Group();
+  const fill: number[] = [];
+  const outline: number[] = [];
+  for (const r of layout.regions) {
+    const n = r.poly.length;
+    for (let j = 0; j < n; j++) {
+      const a = r.poly[j]!;
+      const b = r.poly[(j + 1) % n]!;
+      fill.push(r.c[0], groundY + 0.03, r.c[1], b[0], groundY + 0.03, b[1], a[0], groundY + 0.03, a[1]);
+      outline.push(a[0], groundY + 0.05, a[1], b[0], groundY + 0.05, b[1]);
+    }
+  }
+  const fg = new THREE.BufferGeometry();
+  fg.setAttribute("position", new THREE.Float32BufferAttribute(fill, 3));
+  group.add(new THREE.Mesh(fg, new THREE.MeshBasicMaterial({ color: theme.footprint, side: THREE.DoubleSide })));
+  const lg = new THREE.BufferGeometry();
+  lg.setAttribute("position", new THREE.Float32BufferAttribute(outline, 3));
+  const footLines = new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ color: theme.ink, transparent: true, opacity: 0 }));
+  group.add(footLines);
+
+  const runner = new THREE.MeshBasicMaterial({ color: theme.runner });
+  const G = (q: Vec2) => new THREE.Vector3(q[0], groundY + 0.35, q[1]);
+  // Thickness grows with the square root of the load, relative to the heaviest strand, so a few busy hubs cannot fill the corridors.
+  const maxLoad = Math.max(1e-9, ...net.strands.map((s) => s.load), ...net.roots.map((s) => s.load));
+  const segments: [THREE.Vector3, THREE.Vector3, number][] = [
+    ...net.strands.map((s): [THREE.Vector3, THREE.Vector3, number] => [G(s.a), G(s.b), 0.2 + 0.8 * Math.sqrt(s.load / maxLoad)]),
+    ...net.roots.map((s): [THREE.Vector3, THREE.Vector3, number] => [G(s.a), G(s.b), 0.15 + 0.35 * Math.sqrt(s.load / maxLoad)]),
+  ];
+  group.add(tubes(segments, runner));
+
+  const hub = new THREE.MeshBasicMaterial({ color: theme.ink });
+  const maxWeight = Math.max(1e-9, ...net.hubs.map((h) => h.weight));
+  const hubs = net.hubs.map((h) => {
+    const r = 0.9 + 1.6 * Math.sqrt(h.weight / maxWeight);
+    return { id: h.id, at: [h.at[0], groundY + r * 0.7, h.at[1]] as [number, number, number], r };
+  });
+  const tubers = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 18, 12), hub, Math.max(1, hubs.length));
+  const m = new THREE.Matrix4();
+  hubs.forEach((h, i) => tubers.setMatrixAt(i, m.compose(new THREE.Vector3(...h.at), new THREE.Quaternion(), new THREE.Vector3(h.r, h.r, h.r))));
+  tubers.count = hubs.length;
+  tubers.frustumCulled = false;
+  group.add(tubers);
+  return { group, footLines, runner, hub, hubs };
+}
+
+/** The routes of the selected node's links: polylines in world space drawn as thin tubes. */
+export function routeBuffers(routes: [number, number, number][][], color: string): THREE.Group {
+  const segments: [THREE.Vector3, THREE.Vector3, number][] = [];
+  for (const pts of routes) for (let i = 0; i + 1 < pts.length; i++) segments.push([new THREE.Vector3(...pts[i]!), new THREE.Vector3(...pts[i + 1]!), 0.42]);
+  return tubes(segments, new THREE.MeshBasicMaterial({ color }));
 }
