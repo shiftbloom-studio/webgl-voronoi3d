@@ -252,7 +252,8 @@ function subTufts(
     // A topic whose cell was empty in the layout has no tuft.
     if (!src) continue;
     const tp = insetPoly(cells[s]!, p.gapTuft / 2);
-    if (tp.length < 3) continue;
+    // A cell too thin for the gap insets to a sliver (or a point): like an empty one, it has no crown in this frame.
+    if (tp.length < 3 || incircle(tp).r < 1e-3) continue;
     const tr = tableRadius(s);
     out.push({ id: src.id, region: r.id, label: src.label, poly: tp, crown: crown(tp, p.slope, tr, p), labelSize: src.labelSize, tableRadius: tr });
   }
