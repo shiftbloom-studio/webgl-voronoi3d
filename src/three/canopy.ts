@@ -312,7 +312,9 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     layout = layoutCanopy({ regions, nodes: opts.nodes }, { width: screen.width, height: screen.height, inset: screen.inset }, measure, {
       focus,
       areaBoost: opts.highlight instanceof Map ? (searchBoost(opts.regions, opts.nodes, opts.highlight) ?? undefined) : undefined,
-      previous: layout,
+      // Seeded from where the canopy is now, not from the old target: a running morph's cells then keep their
+      // order and do not pass through each other on the way to the new target.
+      previous: before,
       params: opts.params,
       more: strings.more,
     });

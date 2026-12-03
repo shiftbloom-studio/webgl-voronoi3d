@@ -148,31 +148,33 @@ describe("lens", () => {
   });
 
   it("chains of interrupted morphs keep every guarantee on every frame", () => {
+    // As the renderer does it: each new target is laid out from where the canopy is when it is asked for, and the
+    // morph to it starts there. [targets in turn (null = overview)], then where each morph is interrupted.
+    const chains: [(string | null)[], number[]][] = [
+      // Both interruptions early: seeded from the old targets instead, cells passed through each other here.
+      [["finance", "home", null], [0.05, 0.05]],
+      [["finance", "home", null], [0.5, 0.05]],
+      [["home", "garden", null], [0.05, 0.5]],
+      [["home", "garden", null], [0.8, 0.05]],
+      // The same target asked for again mid-morph (a search refresh), then another one.
+      [["garden", "garden", "library"], [0.05, 0.5]],
+    ];
     for (const vp of [{ width: 800, height: 800 }, { width: 1280, height: 800 }]) {
       for (const seed of vp.width === 800 ? [21, 99] : [7]) {
         const d = grove(seed);
-        const home = layoutCanopy(d, vp, measure, { focus: "home" });
-        const garden = layoutCanopy(d, vp, measure, { focus: "garden", previous: home });
-        const all = layoutCanopy(d, vp, measure, { focus: null, previous: garden });
-        const library = layoutCanopy(d, vp, measure, { focus: "library", previous: all });
-        // Three targets in a row, each morph interrupted by the next: [start, first target, second, third] and where.
-        const chains = [
-          [home, garden, all, library, 0.05, 0.5],
-          [home, garden, all, library, 0.5, 0.05],
-          [home, garden, all, library, 0.8, 0.5],
-          // The same target asked for again mid-morph (a search refresh), then another one.
-          [home, garden, garden, all, 0.05, 0.5],
-        ] as const;
-        for (const [a, b, c, e, k1, k2] of chains) {
-          const first = layoutAt(a, b, k1);
-          const second = layoutAt(first, c, k2);
-          // The start frame of each handover is drawn as is, so it is checked too (k = 0).
-          expect(kinds(checkFrame(frameOf(first), b))).toEqual({});
-          expect(kinds(checkFrame(frameOf(second), c))).toEqual({});
-          for (let i = 1; i <= 10; i++) {
-            expect(kinds(checkFrame(interpolateLayout(first, c, i / 10), c))).toEqual({});
-            expect(kinds(checkFrame(interpolateLayout(second, e, i / 10), e))).toEqual({});
-          }
+        for (const [foci, at] of chains) {
+          let from = layoutCanopy(d, vp, measure);
+          let to = from;
+          foci.forEach((focus, step) => {
+            const here = step === 0 ? from : layoutAt(from, to, at[step - 1]!);
+            const next = layoutCanopy(d, vp, measure, { focus, previous: here });
+            // The start frame of each handover is drawn as is, so it is checked too (i = 0).
+            for (let i = 0; i <= 10; i++) {
+              const frame = i ? interpolateLayout(here, next, i / 10) : frameOf(here);
+              expect(kinds(checkFrame(frame, next)), `${vp.width}x${vp.height} seed ${seed} ${foci.join(">")} step ${step} frame ${i}`).toEqual({});
+            }
+            [from, to] = [here, next];
+          });
         }
       }
     }
