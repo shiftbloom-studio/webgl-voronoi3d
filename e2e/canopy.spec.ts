@@ -236,10 +236,16 @@ test("a second lens mid-morph hands over the moving canopy, and nothing hides an
 });
 
 test("the lens lists the region's notes in its heart, clear of every other label, and a click selects one", async ({ page }, info) => {
-  await page.goto("/?motion=0&focus=home");
+  const title = page.locator("b", { hasText: /^home$/ });
+  const box = (await title.boundingBox())!;
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
   await page.waitForFunction(() => window.__canopy?.layout?.focus === "home");
   const items = page.locator("[data-node]:visible");
   await expect(items.first()).toBeVisible();
+  // The camera moved in and tilted as far as the guarantees allow.
+  const lens = await page.evaluate(() => ({ view: window.__canopy!.view!, maxTilt: window.__canopy!.layout!.params.maxTilt }));
+  expect(lens.view.tilt).toBeCloseTo(lens.maxTilt, 5);
+  expect(lens.view.zoom).toBeGreaterThan(1);
   expect(await items.count()).toBeGreaterThan(1);
   expect(await violations(page)).toEqual([]);
   for (const az of [0, 90, 200]) {
@@ -265,4 +271,5 @@ test("the lens lists the region's notes in its heart, clear of every other label
   for (let i = 0; i < 3; i++) await page.keyboard.press("Escape");
   await expect.poll(() => page.evaluate(() => window.__canopy!.layout?.focus ?? null)).toBeNull();
   await expect(page.locator("[data-node]")).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => window.__canopy!.view!.zoom)).toBe(1);
 });

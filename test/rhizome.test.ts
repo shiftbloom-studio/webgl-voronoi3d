@@ -46,6 +46,20 @@ describe("rhizome routing (6.2)", () => {
     }
   });
 
+  it("keeps each runner whole: trunk base, its root, then strands only, to the hub's junction", () => {
+    const key = (p: Vec2) => p.map((v) => v.toFixed(5)).join(",");
+    const strands = new Set(net.strands.map((x) => [key(x.a), key(x.b)].sort().join("|")));
+    expect(net.runners.length).toBe(net.roots.length);
+    for (const run of net.runners) {
+      const region = layout.regions.find((x) => x.id === run.region)!;
+      const hub = net.hubs.find((h) => h.id === run.hub)!;
+      expect(run.points[0]).toEqual(region.c);
+      expect(key(run.points.at(-1)!)).toBe(key(hub.at));
+      expect(hub.regions).toContain(run.region);
+      for (let i = 1; i + 1 < run.points.length; i++) expect(strands.has([key(run.points[i]!), key(run.points[i + 1]!)].sort().join("|"))).toBe(true);
+    }
+  });
+
   it("resolves topics and drops hubs that reach no region", () => {
     const out = routeRhizome(layout, [
       { id: "a", label: "a", regions: ["library/reading", "garden"], weight: 2 },
