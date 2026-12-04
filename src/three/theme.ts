@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-import type { LabelRole } from "../core/types.js";
+import type { LabelRole, Measure } from "../core/types.js";
 
 export interface Theme {
   paper: string;
@@ -81,7 +81,7 @@ export function resolveTheme(t?: Partial<Theme>): Theme {
 }
 
 /** Text sizes from canvas measureText with the theme fonts, cached per role and string. Letter spacing is approximated. */
-export function canvasMeasure(theme: Theme) {
+export function canvasMeasure(theme: Theme): Measure {
   const cache = new Map<string, { width: number; height: number }>();
   let ctx: CanvasRenderingContext2D | null = null;
   const spacing: Record<LabelRole, number> = { title: 0, caption: 1.2, topic: 0.9, node: 0.9, hub: 0.9 };

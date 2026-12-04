@@ -42,7 +42,7 @@ export function cubicBezier(x1: number, y1: number, x2: number, y2: number): (x:
 }
 
 /** Bloom Ease from the brand book: cubic-bezier(0.22, 1.1, 0.36, 1). */
-export const bloomEase = cubicBezier(0.22, 1.1, 0.36, 1);
+export const bloomEase: (x: number) => number = cubicBezier(0.22, 1.1, 0.36, 1);
 
 /** Durations of the morph in ms: the whole move, leaves shrinking at the start, leaves regrowing at the end. */
 export const MORPH = { duration: 600, shrink: 120, regrow: 240 } as const;

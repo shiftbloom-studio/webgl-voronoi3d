@@ -7,5 +7,6 @@ export default defineConfig({
   dts: true,
   clean: true,
   platform: "neutral",
-  external: ["three", "react", "react/jsx-runtime"],
+  tsconfig: "tsconfig.build.json",
+  deps: { neverBundle: ["three", "react", "react/jsx-runtime"] },
 });

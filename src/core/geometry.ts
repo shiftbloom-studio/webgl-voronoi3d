@@ -239,7 +239,7 @@ export interface Treemap {
  * Area-proportional Voronoi treemap (after Nocaj and Brandes 2012): Lloyd steps move the sites,
  * the power weights adapt until every cell has its target share of B.
  */
-export function solveTreemap(B: readonly Vec2[], items: readonly TreemapItem[], { maxIter = 260, tol = 0.012 } = {}): Treemap {
+export function solveTreemap(B: readonly Vec2[], items: readonly TreemapItem[], { maxIter = 260, tol = 0.012 }: { maxIter?: number; tol?: number } = {}): Treemap {
   const n = items.length;
   const total = Math.abs(polyArea(B));
   const sum = items.reduce((s, it) => s + it.target, 0);
