@@ -1,5 +1,11 @@
 # @shiftbloom-studio/webgl-voronoi3d
 
+## 0.2.0
+
+### Minor Changes
+
+- [#16](https://github.com/shiftbloom-studio/webgl-voronoi3d/pull/16) [`1b7573e`](https://github.com/shiftbloom-studio/webgl-voronoi3d/commit/1b7573ecbd863cd23f0084f33af58ba4a09df409) Thanks [@fabianzimber](https://github.com/fabianzimber)! - The lens shows more: the camera moves in and tilts, the region grows by what it holds, the other regions turn into a veil, the focused region's runners to the hubs it shares are drawn along the corridors with the hubs named, and its heart lists its most important notes (hover finds the leaf, click selects it). `RhizomeLayout.runners` gives each runner whole.
+
 ## 0.1.1
 
 ### Patch Changes
