@@ -330,7 +330,11 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
       params: opts.params,
       more: strings.more,
     });
-    if (focus && !layout.regions.some((r) => r.id === focus)) focus = null;
+    if (focus && !layout.regions.some((r) => r.id === focus)) {
+      // The focused region is gone (folded into a group, or no longer given): the camera leaves the lens too.
+      focus = null;
+      setTarget(lensView());
+    }
     neighbours = linkNeighbours(opts.links ?? []);
     view = clampView(view, layout.params);
     target = clampView(target, layout.params);
@@ -640,6 +644,13 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
         } else if (show) taken.push(rectAt(x, y, w, h));
       } else show = !morph && !below && view.zoom >= l.need - 1e-6;
       l.el.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) translate(-50%, -50%) scale(${scale.toFixed(3)})`;
+      // Behind the veil, a title cut by the edge of the screen says less than none: it is hidden.
+      if (away && l.kind === "title" && show) {
+        const sr = safeRect(screen);
+        const w = (l.size.width * scale) / 2;
+        const h = (l.size.height * scale) / 2;
+        if (x - w < sr.x || x + w > sr.x + sr.w || y - h < sr.y || y + h > sr.y + sr.h) show = false;
+      }
       l.el.style.opacity = show ? (away && l.kind !== "title" ? "0.45" : "1") : "0";
       if (l.kind === "title") l.el.style.color = away ? muted : theme.ink;
     }
@@ -1069,7 +1080,8 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
       const block = r.titleSize.height + 6 + count * LENS_LIST.line;
       const rx = Math.max(r.titleSize.width / 2 + 8, (block / (2 * Math.cos(p.maxTilt))) * 1.25);
       const forList = rx / (r.heart.r * z1);
-      if (forList > zoom) return viewOn(at, screen, p, r.heart.c[0], 0, r.heart.c[1], Math.min(LENS_ZOOM * 1.5, forList));
+      // Aimed a little below the heart, so the screen shows its crowns and the ground under them.
+      if (forList > zoom) return viewOn(at, screen, p, r.heart.c[0], -p.trunk * 0.3, r.heart.c[1], Math.min(LENS_ZOOM * 1.5, forList));
     }
     return viewOn(at, screen, p, r.c[0], -p.trunk * 0.35, r.c[1], zoom);
   }
@@ -1300,10 +1312,10 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
 
   // ---------------------------------------------------------------- size
   let resizeTimer: ReturnType<typeof setTimeout> | null = null;
-  /** The first layout; a lens open from the start gets its view at once, unless a view was given. */
+  /** The first layout; a lens open from the start gets its camera at once (a given view keeps its turn and tilt to return to). */
   function firstLayout() {
     relayout();
-    if (focus && !opts.view) setTarget(lensView(), false);
+    if (focus) setTarget(lensView(), false);
   }
   const resize = () => {
     const r = root.getBoundingClientRect();

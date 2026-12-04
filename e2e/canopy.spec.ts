@@ -273,3 +273,12 @@ test("the lens lists the region's notes in its heart, clear of every other label
   await expect(page.locator("[data-node]")).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => window.__canopy!.view!.zoom)).toBe(1);
 });
+
+test("a lens open from the start gets its camera at once", async ({ page }) => {
+  await page.goto("/?motion=0&focus=home");
+  await page.waitForFunction(() => window.__canopy?.layout?.focus === "home");
+  const lens = await page.evaluate(() => ({ view: window.__canopy!.view!, maxTilt: window.__canopy!.layout!.params.maxTilt }));
+  expect(lens.view.tilt).toBeCloseTo(lens.maxTilt, 5);
+  expect(lens.view.zoom).toBeGreaterThan(1);
+  expect(await violations(page)).toEqual([]);
+});
