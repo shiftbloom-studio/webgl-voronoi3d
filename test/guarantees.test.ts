@@ -3,7 +3,7 @@
 // The promise of the package: whatever the data and the permitted view, nothing hides anything else.
 
 import { describe, expect, it } from "vitest";
-import { DEG, checkFrame, checkGuarantees, guaranteeHolds, interpolateLayout, layoutCanopy, resolveParams, type Viewport } from "../src/index.js";
+import { DEG, checkFrame, checkGuarantees, guaranteeHolds, frameOf, interpolateLayout, layoutAt, layoutCanopy, resolveParams, type Viewport } from "../src/index.js";
 import { grove, measure } from "./fixtures/grove.js";
 
 const VIEWPORTS: Viewport[] = [
@@ -13,6 +13,8 @@ const VIEWPORTS: Viewport[] = [
 ];
 const SEEDS = [7, 21, 99];
 
+/** Centre of a polygon's vertices: enough to tell where a cell is. */
+const centreOf = (poly: [number, number][]): [number, number] => [poly.reduce((s, q) => s + q[0], 0) / poly.length, poly.reduce((s, q) => s + q[1], 0) / poly.length];
 const kinds = (v: { kind: string }[]) => v.reduce<Record<string, number>>((m, x) => ((m[x.kind] = (m[x.kind] ?? 0) + 1), m), {});
 
 describe("canopy guarantees", () => {
@@ -127,6 +129,61 @@ describe("lens", () => {
       expect(kinds(checkFrame(frame, lens))).toEqual({});
     }
   });
+
+  it("a morph interrupted halfway turns from where it is, and keeps every guarantee", () => {
+    const garden = layoutCanopy(data, viewport, measure, { focus: "garden", previous: overview });
+    const library = layoutCanopy(data, viewport, measure, { focus: "library", previous: garden });
+    const mid = layoutAt(overview, garden, 0.4);
+    // The layout in between draws exactly the frame the running morph showed.
+    const shown = interpolateLayout(overview, garden, 0.4);
+    expect(frameOf(mid).regions.map((r) => r.poly)).toEqual(shown.regions.map((r) => r.poly));
+    expect(frameOf(mid).tufts.map((t) => t.poly)).toEqual(shown.tufts.map((t) => t.poly));
+    // The next morph starts there: its first frame is next to the shown one, not at the old target.
+    const step = (a: { regions: { poly: [number, number][] }[] }, b: { regions: { poly: [number, number][] }[] }) =>
+      Math.max(...a.regions.map((r, i) => Math.hypot(centreOf(r.poly)[0] - centreOf(b.regions[i]!.poly)[0], centreOf(r.poly)[1] - centreOf(b.regions[i]!.poly)[1])));
+    expect(kinds(checkFrame(frameOf(mid), garden))).toEqual({});
+    const first = interpolateLayout(mid, library, 0.02);
+    expect(step(first, shown)).toBeLessThan(step(frameOf(garden), shown) / 4);
+    for (let i = 1; i < 21; i++) expect(kinds(checkFrame(interpolateLayout(mid, library, i / 21), library))).toEqual({});
+  });
+
+  it("chains of interrupted morphs keep every guarantee on every frame", () => {
+    // As the renderer does it: each new target is laid out from where the canopy is when it is asked for, and the
+    // morph to it starts there. [targets in turn (null = overview)], then where each morph is interrupted.
+    const chains: [(string | null)[], number[]][] = [
+      // Both interruptions early: seeded from the old targets instead, cells passed through each other here.
+      [["finance", "home", null], [0.05, 0.05]],
+      // One interruption: a tuft squeezed out of its region mid-morph (seed 7), a region thinned by a passing site (seed 21).
+      [["health", "garden"], [0.05]],
+      [["garden", "finance"], [0.7]],
+      // Kitchen squeezed to nothing at the second handover (seed 7): the layout in between must not draw it.
+      [["garden", "finance", "inbox"], [0.3, 0.5]],
+      [["finance", "home", null], [0.5, 0.05]],
+      [["home", "garden", null], [0.05, 0.5]],
+      [["home", "garden", null], [0.8, 0.05]],
+      // The same target asked for again mid-morph (a search refresh), then another one.
+      [["garden", "garden", "library"], [0.05, 0.5]],
+    ];
+    for (const vp of [{ width: 800, height: 800 }, { width: 1280, height: 800 }]) {
+      for (const seed of vp.width === 800 ? [7, 21, 99] : [7, 21]) {
+        const d = grove(seed);
+        for (const [foci, at] of chains) {
+          let from = layoutCanopy(d, vp, measure);
+          let to = from;
+          foci.forEach((focus, step) => {
+            const here = step === 0 ? from : layoutAt(from, to, at[step - 1]!);
+            const next = layoutCanopy(d, vp, measure, { focus, previous: here });
+            // The start frame of each handover is drawn as is, so it is checked too (i = 0).
+            for (let i = 0; i <= 10; i++) {
+              const frame = i ? interpolateLayout(here, next, i / 10) : frameOf(here);
+              expect(kinds(checkFrame(frame, next)), `${vp.width}x${vp.height} seed ${seed} ${foci.join(">")} step ${step} frame ${i}`).toEqual({});
+            }
+            [from, to] = [here, next];
+          });
+        }
+      }
+    }
+  }, 240_000);
 
   it("morph frames are cheap enough to compute every animation frame", () => {
     const lens = layoutCanopy(data, viewport, measure, { focus: "library", previous: overview });

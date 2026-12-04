@@ -44,7 +44,8 @@ const lerpWeight = (a: number, b: number, k: number) => lerp(Math.sqrt(Math.max(
 export function frameOf(layout: CanopyLayout, k = 0): CanopyFrame {
   return {
     k,
-    regions: layout.regions.map((r) => ({ id: r.id, label: r.label, caption: r.caption, poly: r.poly, tone: r.tone, titleSize: r.titleSize, heart: r.heart, tufts: r.tufts })),
+    // A region squeezed to nothing in a layout between two others (layoutAt) has no polygon and is not drawn.
+    regions: layout.regions.filter((r) => r.poly.length >= 3).map((r) => ({ id: r.id, label: r.label, caption: r.caption, poly: r.poly, tone: r.tone, titleSize: r.titleSize, heart: r.heart, tufts: r.tufts })),
     tufts: layout.tufts.map((t) => ({ id: t.id, region: t.region, label: t.label, poly: t.poly, crown: t.crown, labelSize: t.labelSize, tableRadius: t.tableRadius })),
   };
 }
@@ -57,10 +58,26 @@ const sameTufts = (a: RegionLayout, b: RegionLayout) => a.sub.ids.length === b.s
  * changed) cannot be blended and jump at k = 0.5; so does a single region whose topics changed.
  */
 export function interpolateLayout(a: CanopyLayout, b: CanopyLayout, k: number): CanopyFrame {
+  return blend(a, b, k).frame;
+}
+
+/**
+ * The layout a morph from `a` to `b` shows at position k, as a layout of its own: what a new morph starts
+ * from when it interrupts a running one, so the canopy turns towards the new target instead of jumping to the
+ * old one first. Its frame is the frame `interpolateLayout(a, b, k)` draws. Leaves stay those of the nearer end.
+ */
+export function layoutAt(a: CanopyLayout, b: CanopyLayout, k: number): CanopyLayout {
+  return blend(a, b, k).layout;
+}
+
+function blend(a: CanopyLayout, b: CanopyLayout, k: number): { frame: CanopyFrame; layout: CanopyLayout } {
   const t = Math.min(1, Math.max(0, k));
-  if (t === 0) return frameOf(a, 0);
-  if (t === 1) return frameOf(b, 1);
-  if (!sameRegions(a, b)) return frameOf(t < 0.5 ? a : b, t);
+  if (t === 0) return { frame: frameOf(a, 0), layout: a };
+  if (t === 1) return { frame: frameOf(b, 1), layout: b };
+  if (!sameRegions(a, b)) {
+    const near = t < 0.5 ? a : b;
+    return { frame: frameOf(near, t), layout: near };
+  }
   const p = b.params;
 
   const ids = a.regions.map((r) => r.id);
@@ -70,24 +87,45 @@ export function interpolateLayout(a: CanopyLayout, b: CanopyLayout, k: number): 
   // steps (sites stay on their lerped path) pull every cell to the lerped area, so no heart gets too small for its title.
   const areaA = a.regions.map((r) => Math.abs(polyArea(r.cell)));
   const areaB = b.regions.map((r) => Math.abs(polyArea(r.cell)));
-  const cells = fitWeights(
-    b.bed,
-    sites,
-    weights,
-    areaA.map((x, i) => lerp(x, areaB[i]!, t)),
-  );
+  const T = areaA.map((x, i) => lerp(x, areaB[i]!, t));
+  let cells = fitWeights(b.bed, sites, weights, T);
+  // The right area can still be the wrong shape: a cell whose site passes close to another's thins out. Such a
+  // cell gets more area until its heart has room for the title again, as the layout itself does (a few rounds).
+  const need = ids.map((_, i) => Math.max(a.regions[i]!.titleDisc, b.regions[i]!.titleDisc) * 1.1);
+  for (let round = 0; round < 6; round++) {
+    let tight = false;
+    cells.forEach((c, i) => {
+      const inner = insetPoly(c, p.gapRegion / 2);
+      const have = inner.length >= 3 ? incircle(inner).r : 0;
+      if (have >= need[i]!) return;
+      T[i]! *= have > 0 ? Math.min(3, Math.max(1.15, (need[i]! / have) ** 2 * 1.06)) : 3;
+      tight = true;
+    });
+    if (!tight) break;
+    cells = fitWeights(b.bed, sites, weights, T);
+  }
   const tuftA = new Map(a.tufts.map((x) => [x.id, x]));
   const tuftB = new Map(b.tufts.map((x) => [x.id, x]));
 
   const regions: FrameRegion[] = [];
   const tufts: FrameTuft[] = [];
+  const midRegions: RegionLayout[] = [];
   ids.forEach((id, i) => {
     const ra = a.regions[i]!;
     const rb = b.regions[i]!;
     const poly = insetPoly(cells[i]!, p.gapRegion / 2);
-    if (poly.length < 3) return;
+    if (poly.length < 3) {
+      // A cell squeezed to nothing is not drawn in this frame. The layout in between keeps the nearer end's region
+      // (its frame of reference and topics) so the next morph has a region to start from, but with this frame's
+      // empty cell: it is not drawn there either, and grows from nothing when the next morph opens it again.
+      const near = t < 0.5 ? ra : rb;
+      midRegions.push({ ...near, cell: cells[i]!, poly: [], heart: { c: near.heart.c, r: 0, poly: [] } });
+      return;
+    }
     const circle = incircle(poly);
     const base = { id, label: rb.label, caption: rb.caption, poly, tone: rb.tone, titleSize: rb.titleSize };
+    const mid = (src: RegionLayout, sub: Placed, tableRadius: number[], titleDisc: number, heart: HeartLayout) =>
+      midRegions.push({ ...src, cell: cells[i]!, poly, c: circle.c, r: circle.r, titleDisc, heart, sub: { ids: src.sub.ids, sites: sub.sites, weights: sub.weights, tableRadius } });
 
     if (!sameTufts(ra, rb)) {
       // The topics changed: the region moves with the frame, its inside jumps halfway.
@@ -96,7 +134,9 @@ export function interpolateLayout(a: CanopyLayout, b: CanopyLayout, k: number): 
       const sub = place(src, circle.c, circle.r, src.sub.sites, src.sub.weights);
       fitSub(sub, poly, shares(src), src.titleDisc, p.gapTuft);
       tufts.push(...subTufts(src, sub, poly, from === a ? tuftA : tuftB, (j) => src.sub.tableRadius[j]!, p));
-      regions.push({ ...base, heart: heartOf(sub, poly, p.gapTuft), tufts: src.tufts });
+      const heart = heartOf(sub, poly, p.gapTuft);
+      regions.push({ ...base, heart, tufts: src.tufts });
+      mid(src, sub, src.sub.tableRadius, src.titleDisc, heart);
       return;
     }
 
@@ -115,10 +155,26 @@ export function interpolateLayout(a: CanopyLayout, b: CanopyLayout, k: number): 
       Math.max(ra.titleDisc, rb.titleDisc),
       p.gapTuft,
     );
-    tufts.push(...subTufts(rb, sub, poly, tuftB, (j) => lerp(ra.sub.tableRadius[j]!, rb.sub.tableRadius[j]!, t), p));
-    regions.push({ ...base, heart: heartOf(sub, poly, p.gapTuft), tufts: rb.tufts });
+    const tableRadius = rb.sub.tableRadius.map((x, j) => lerp(ra.sub.tableRadius[j]!, x, t));
+    tufts.push(...subTufts(rb, sub, poly, tuftB, (j) => tableRadius[j]!, p));
+    const heart = heartOf(sub, poly, p.gapTuft);
+    regions.push({ ...base, heart, tufts: rb.tufts });
+    mid(rb, sub, tableRadius, Math.max(ra.titleDisc, rb.titleDisc), heart);
   });
-  return { k: t, regions, tufts };
+  // The tufts of the layout in between: where the frame draws them, with the leaves of the nearer end.
+  const near = t < 0.5 ? tuftA : tuftB;
+  const midTufts = tufts.map((ft) => {
+    const src = near.get(ft.id) ?? tuftB.get(ft.id) ?? tuftA.get(ft.id)!;
+    return { ...src, poly: ft.poly, crown: ft.crown, tableRadius: ft.tableRadius };
+  });
+  const layout: CanopyLayout = {
+    ...b,
+    regions: midRegions,
+    tufts: midTufts,
+    sites: Object.fromEntries(ids.map((id, i) => [id, sites[i]!])),
+    weights: Object.fromEntries(ids.map((id, i) => [id, weights[i]!])),
+  };
+  return { frame: { k: t, regions, tufts }, layout };
 }
 
 /** Share of the region's area that each cell of its sub-diagram has in the layout. */
@@ -127,7 +183,8 @@ function shares(r: RegionLayout): number[] {
   let out = shareCache.get(r);
   if (!out) {
     const total = Math.abs(polyArea(r.poly));
-    out = powerCells(r.poly, r.sub.sites, r.sub.weights).map((c) => (c.length ? Math.abs(polyArea(c)) : 0) / total);
+    // A region with no polygon (squeezed out in a layout between two others) starts from equal shares.
+    out = total > 0 ? powerCells(r.poly, r.sub.sites, r.sub.weights).map((c) => (c.length ? Math.abs(polyArea(c)) : 0) / total) : r.sub.sites.map(() => 1 / r.sub.sites.length);
     shareCache.set(r, out);
   }
   return out;
@@ -141,12 +198,16 @@ function fitSub(sub: Placed & { cells?: Polygon[] }, poly: Polygon, share: numbe
   const area = Math.abs(polyArea(poly));
   const T = share.map((x) => Math.max(x, 1e-4) * area);
   sub.cells = fitWeights(poly, sub.sites, sub.weights, T);
-  for (let round = 0; round < 16; round++) {
+  for (let round = 0; round < 40; round++) {
     const hp = insetPoly(sub.cells[0]!, gap / 2);
-    if (hp.length >= 3 && incircle(hp).r >= titleDisc) return;
-    // Take the heart's extra area from the tufts, in proportion to their size.
-    const grow = T[0]! * 0.08;
+    const have = hp.length >= 3 ? incircle(hp).r : 0;
+    if (have >= titleDisc) return;
+    // Take the heart's extra area from the tufts, in proportion to their size: by the missing area when the
+    // heart is far too small (a chain of interrupted morphs can start from a tight heart), else in small steps.
+    const short = have > 0 ? (titleDisc / have) ** 2 - 1 : 1;
     const rest = T.slice(1).reduce((x, y) => x + y, 0);
+    if (rest <= 0) return;
+    const grow = Math.min(T[0]! * Math.min(0.5, Math.max(0.08, short)), rest * 0.25);
     T[0]! += grow;
     for (let j = 1; j < T.length; j++) T[j]! -= (grow * T[j]!) / rest;
     sub.cells = fitWeights(poly, sub.sites, sub.weights, T);
@@ -195,18 +256,22 @@ function subTufts(
     // A topic whose cell was empty in the layout has no tuft.
     if (!src) continue;
     const tp = insetPoly(cells[s]!, p.gapTuft / 2);
-    if (tp.length < 3) continue;
+    // A cell too thin for the gap insets to a sliver (or a point): like an empty one, it has no crown in this frame.
+    if (tp.length < 3 || incircle(tp).r < 1e-3) continue;
     const tr = tableRadius(s);
     out.push({ id: src.id, region: r.id, label: src.label, poly: tp, crown: crown(tp, p.slope, tr, p), labelSize: src.labelSize, tableRadius: tr });
   }
   return out;
 }
 
-/** Weight-only treemap steps with fixed sites: cells move toward their target areas. Changes `W` in place. */
+/**
+ * Weight-only treemap steps with fixed sites: cells move toward their target areas. Changes `W` in place.
+ * Usually a few steps; a cell still far off (squeezed out by its neighbours mid-morph) gets up to three times as many.
+ */
 function fitWeights(B: Polygon, S: Vec2[], W: number[], T: number[], iterations = 8): Polygon[] {
   let cells = powerCells(B, S, W);
   const R = W.map((w) => Math.sqrt(Math.max(w, 0)));
-  for (let it = 0; it < iterations; it++) {
+  for (let it = 0; it < iterations * 3; it++) {
     let worst = 0;
     for (let i = 0; i < S.length; i++) {
       const area = cells[i]!.length ? Math.abs(polyArea(cells[i]!)) : 0;
@@ -215,7 +280,7 @@ function fitWeights(B: Polygon, S: Vec2[], W: number[], T: number[], iterations 
       R[i] = Math.max(1e-6, R[i]! * f);
       W[i] = R[i]! * R[i]!;
     }
-    if (worst < 0.01) break;
+    if (worst < 0.01 || (it >= iterations && worst < 0.2)) break;
     cells = powerCells(B, S, W);
   }
   return cells;

@@ -7,7 +7,7 @@ export { seeded } from "./random.js";
 export { DEFAULT_PARAMS, layoutCanopy, overviewZoom, regionNeighbours, resolveParams } from "./core/layout.js";
 export { type CorridorGraph, type PlacedHub, type RhizomeLayout, type Strand, corridorGraph, routeRhizome } from "./core/rhizome.js";
 export { MORPH, bloomEase, cubicBezier, regrowOf, searchBoost } from "./core/motion.js";
-export { type CanopyFrame, type FrameRegion, type FrameTuft, frameOf, interpolateLayout } from "./core/morph.js";
+export { type CanopyFrame, type FrameRegion, type FrameTuft, frameOf, interpolateLayout, layoutAt } from "./core/morph.js";
 export { type CheckView, type Violation, type ViolationKind, checkFrame, checkGuarantees, defaultViews, leafRing, titleScale } from "./core/check.js";
 export { type Basis, DEG, dropToPlane, fitZoom, guaranteeHolds, labelDisc, labelDiscPx, project, safeSize, viewBasis, worstSquash } from "./core/camera.js";
 export { type Crown, type Facet, type LeafOptions, type LeafSlot, crown, crownHeight, fitPitch, leafSlots } from "./core/crown.js";

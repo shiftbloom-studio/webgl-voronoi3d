@@ -8,7 +8,7 @@ import { fitZoom } from "../core/camera.js";
 import { type Violation, checkFrame, checkGuarantees, leafRing, titleScale } from "../core/check.js";
 import { type Vec2, contains } from "../core/geometry.js";
 import { layoutCanopy, regionNeighbours, resolveParams } from "../core/layout.js";
-import { type CanopyFrame, frameOf, interpolateLayout } from "../core/morph.js";
+import { type CanopyFrame, frameOf, interpolateLayout, layoutAt } from "../core/morph.js";
 import { MORPH, bloomEase, regrowOf, searchBoost } from "../core/motion.js";
 import { type CorridorGraph, type RhizomeLayout, corridorGraph, routeRhizome } from "../core/rhizome.js";
 import type { CanopyLayout, HubInput, Inset, LeafLayout, LinkInput, Measure, NodeInput, Params, RegionInput, TuftLayout } from "../core/types.js";
@@ -302,7 +302,8 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
   // ---------------------------------------------------------------- layout and scene building
   function relayout(animate = false) {
     if (disposed) return;
-    const before = layout;
+    // A morph that is still running hands over where it is now, so the next one turns from there (no jump).
+    const before = morph && layout ? layoutAt(morph.from, morph.to, bloomEase(Math.min(1, (performance.now() - morph.start) / MORPH.duration))) : layout;
     nodes = new Map(opts.nodes.map((n) => [n.id, n]));
     // While a search is on, the hit count takes the caption's place: it is measured with the title, so the
     // heart holds it, and it is about as wide as the caption it replaces, so no region gets folded away by a search.
@@ -311,7 +312,9 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     layout = layoutCanopy({ regions, nodes: opts.nodes }, { width: screen.width, height: screen.height, inset: screen.inset }, measure, {
       focus,
       areaBoost: opts.highlight instanceof Map ? (searchBoost(opts.regions, opts.nodes, opts.highlight) ?? undefined) : undefined,
-      previous: layout,
+      // Seeded from where the canopy is now, not from the old target: a running morph's cells then keep their
+      // order and do not pass through each other on the way to the new target.
+      previous: before,
       params: opts.params,
       more: strings.more,
     });
@@ -327,9 +330,10 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
   }
 
   function startMorph(from: CanopyLayout, to: CanopyLayout) {
-    // A morph that is still running hands over its leaves; the new one starts from its target layout.
+    // A morph that is still running hands over where its cells are (`from`, from layoutAt). Its leaves sit
+    // where the first or the interrupted target had them, not on these cells: they go, and regrow at the end.
     if (morph?.old) disposeLeaves(morph.old);
-    const old = leaves;
+    const old = morph ? null : leaves;
     if (old) for (const m of Object.values(old.meshes)) m.removeFromParent();
     morph = null;
     const sticks = (l: CanopyLayout) => 2 * l.regions.length + l.tufts.length;

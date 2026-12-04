@@ -205,3 +205,32 @@ test("selecting a fallen leaf takes the view below ground, where it lies", async
   await expect(page.locator("[aria-live]")).toContainText(`${fallen.label},`);
   await expect(page.getByRole("slider", { name: "Depth" })).toHaveValue("1");
 });
+
+test("a second lens mid-morph hands over the moving canopy, and nothing hides anything on any frame", async ({ page }) => {
+  await page.goto("/");
+  await page.waitForFunction(() => Boolean(window.__canopy?.layout));
+  const centre = async (name: string) => {
+    const b = (await page.locator("b", { hasText: new RegExp(`^${name}$`) }).boundingBox())!;
+    return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+  };
+  const first = await centre("library");
+  await page.mouse.click(first.x, first.y);
+  await page.waitForTimeout(120);
+  // Clicked where the title is mid-morph: the second lens interrupts the first.
+  const now = await centre("kitchen");
+  await page.mouse.click(now.x, now.y);
+  const samples = await page.evaluate(async () => {
+    const out: number[] = [];
+    const t0 = performance.now();
+    while (performance.now() - t0 < 900) {
+      await new Promise((r) => requestAnimationFrame(r));
+      out.push(window.__canopy!.checkGuarantees().length);
+    }
+    return out;
+  });
+  // On a slow runner the first painted frame can already be past the morph; every frame that was drawn must hold.
+  expect(samples.length).toBeGreaterThan(0);
+  expect(samples.filter((v) => v > 0)).toEqual([]);
+  await expect.poll(() => page.evaluate(() => window.__canopy!.layout?.focus)).toBe("kitchen");
+  expect(await violations(page)).toEqual([]);
+});
