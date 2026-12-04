@@ -3,7 +3,7 @@
 // <Voronoi3D>: a thin React wrapper over createCanopy. Every stateful prop works controlled
 // (pass the value and its onChange) or uncontrolled (pass a default, or nothing).
 
-import { type ReactNode, type Ref, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { type JSX, type ReactNode, type Ref, useEffect, useImperativeHandle, useRef, useState } from "react";
 import type { Violation } from "../core/check.js";
 import type { RhizomeLayout } from "../core/rhizome.js";
 import type { CanopyLayout, HubInput, Inset, LinkInput, Measure, NodeInput, Params, RegionInput } from "../core/types.js";
@@ -58,7 +58,7 @@ export interface Voronoi3DProps {
   ref?: Ref<Voronoi3DHandle>;
 }
 
-export function Voronoi3D(props: Voronoi3DProps) {
+export function Voronoi3D(props: Voronoi3DProps): JSX.Element {
   const host = useRef<HTMLDivElement>(null);
   const canopy = useRef<Canopy | null>(null);
   const latest = useRef(props);

@@ -36,7 +36,7 @@ export interface Projection {
 
 const NO_INSET: Inset = { top: 0, right: 0, bottom: 0, left: 0 };
 
-export function safeRect(s: Screen) {
+export function safeRect(s: Screen): { x: number; y: number; w: number; h: number } {
   const i = s.inset ?? NO_INSET;
   return { x: i.left, y: i.top, w: Math.max(1, s.width - i.left - i.right), h: Math.max(1, s.height - i.top - i.bottom) };
 }

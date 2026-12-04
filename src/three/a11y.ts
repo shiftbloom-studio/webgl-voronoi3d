@@ -48,14 +48,14 @@ export class OutlineTree {
     });
   }
 
-  setVisible(visible: boolean, style = "") {
+  setVisible(visible: boolean, style = ""): void {
     this.el.style.cssText = visible ? style : HIDDEN;
   }
 
   /** Which nodes exist right now (the time dial hides those not grown yet). Read when a group opens. */
   shows: (id: string) => boolean = () => true;
 
-  update(layout: CanopyLayout, nodes: Map<string, NodeInput>, hubs: readonly HubInput[] = []) {
+  update(layout: CanopyLayout, nodes: Map<string, NodeInput>, hubs: readonly HubInput[] = []): void {
     this.layout = layout;
     this.nodes = nodes;
     this.hubs = hubs;
@@ -73,7 +73,7 @@ export class OutlineTree {
   }
 
   /** Moves the tree's focus marker to an item (without taking DOM focus), expanding its ancestors. */
-  reveal(item: TreeItem) {
+  reveal(item: TreeItem): void {
     if (item.type === "hub") this.expand(this.find("below:"));
     else if (item.type === "topic" || item.type === "node") this.expand(this.find(`region:${item.region}`));
     if (item.type === "node") {

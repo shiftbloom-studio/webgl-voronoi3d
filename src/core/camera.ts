@@ -5,7 +5,7 @@
 import type { Vec2 } from "./geometry.js";
 import type { Params, Viewport } from "./types.js";
 
-export const DEG = Math.PI / 180;
+export const DEG: number = Math.PI / 180;
 
 /**
  * The one condition everything rests on. A crown is a height field over its cell that is 0 on the

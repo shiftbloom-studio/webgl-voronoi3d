@@ -240,7 +240,7 @@ export function groundBuffers(frame: CanopyFrame, p: Params, theme: Theme, capac
 }
 
 /** Moves the trunks to a frame (one step of a morph). Sticks beyond the reserved capacity are left out. */
-export function placeTrunks(trunks: GroundBuffers["trunks"], frame: CanopyFrame, p: Params) {
+export function placeTrunks(trunks: GroundBuffers["trunks"], frame: CanopyFrame, p: Params): void {
   placeSticks(trunks, sticksOf(frame, p));
 }
 
@@ -261,7 +261,7 @@ function placeSticks(trunks: GroundBuffers["trunks"], sticks: [THREE.Vector3, TH
   trunks.instanceMatrix.needsUpdate = true;
 }
 
-export function disposeObject(o: THREE.Object3D) {
+export function disposeObject(o: THREE.Object3D): void {
   o.traverse((x) => {
     const any = x as THREE.Object3D & { geometry?: THREE.BufferGeometry; material?: THREE.Material | THREE.Material[] };
     any.geometry?.dispose();
