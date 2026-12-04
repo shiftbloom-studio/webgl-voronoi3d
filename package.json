@@ -1,6 +1,6 @@
 {
   "name": "@shiftbloom-studio/webgl-voronoi3d",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Explore large graphs as named 3D Voronoi territories in WebGL, with no hidden cells and no overlapping labels.",
   "license": "MIT",
   "type": "module",

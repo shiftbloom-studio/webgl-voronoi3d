@@ -1,5 +1,13 @@
 # @shiftbloom-studio/webgl-voronoi3d
 
+## 0.1.1
+
+### Patch Changes
+
+- [#12](https://github.com/shiftbloom-studio/webgl-voronoi3d/pull/12) [`9aebe9a`](https://github.com/shiftbloom-studio/webgl-voronoi3d/commit/9aebe9adf67a1a089e0ed3f28cfc51182a60bd23) Thanks [@fabianzimber](https://github.com/fabianzimber)! - A lens or search that arrives while the canopy is still morphing now turns it from where it is instead of jumping to the previous target first. New `layoutAt(a, b, k)` returns the layout a morph shows at position k.
+
+- [#15](https://github.com/shiftbloom-studio/webgl-voronoi3d/pull/15) [`24e75b8`](https://github.com/shiftbloom-studio/webgl-voronoi3d/commit/24e75b897584b1b92196d2769a56ce4c1da7ef87) Thanks [@fabianzimber](https://github.com/fabianzimber)! - Build without deprecated tsdown options; type declarations are now generated with isolated declarations. No change to the public API.
+
 ## 0.1.0
 
 ### Minor Changes
