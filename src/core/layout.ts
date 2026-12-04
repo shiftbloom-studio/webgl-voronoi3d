@@ -34,6 +34,13 @@ export function resolveParams(p?: Partial<Params>): Params {
 }
 
 const FOCUS_SHARE_MAX = 0.72;
+/**
+ * The reading list in the lens: at most `max` notes under the focused region's title, `line` px apart, at most
+ * `width` px wide. The heart is sized for it, and the renderer fills it.
+ */
+export const LENS_LIST = { max: 8, line: 17, width: 220 } as const;
+/** A focused region with this many notes or more takes the full lens share; fewer take less, down to half of it. */
+const LENS_FULL = 80;
 
 const byId = (a: { id: string }, b: { id: string }) => Number(a.id > b.id) - Number(a.id < b.id);
 
@@ -206,7 +213,10 @@ export function layoutCanopy(input: { regions: RegionInput[]; nodes: NodeInput[]
   for (;;) {
     // In the lens a smaller lens is better than more folding: the focus shrinks before anything is grouped.
     // Last resort: the region keeps its overview size and its topic names wait for the zoom, as everywhere else.
-    const shares = top.some((t) => t.input.id === options.focus) ? [1, 0.75, 0.5, -1].map((f) => f * p.focusShare) : [-1];
+    // The lens grows with what the region holds: a handful of notes does not need half the bed.
+    const lensTop = top.find((t) => t.input.id === options.focus);
+    const content = lensTop ? Math.min(1, Math.max(0.5, Math.sqrt(count(lensTop) / LENS_FULL))) : 1;
+    const shares = lensTop ? [1, 0.75, 0.5, -1].map((f) => f * p.focusShare * content) : [-1];
     const attempt = (share: number) => {
       for (const fit of [1.9, 1.45]) {
         const result = solveTop(top, fit, Math.max(0, share));
@@ -275,6 +285,20 @@ export function layoutCanopy(input: { regions: RegionInput[]; nodes: NodeInput[]
       }
       const heartNeed = discs[i]!;
       let heartTarget = Math.PI * heartNeed ** 2 * 1.3;
+      // In the lens the heart also holds a reading list of the region's notes under its title: room for the title
+      // and the list it will show, at most a third of the region so the tufts keep theirs.
+      if (focused) {
+        const listed = [...(local.get(r.id) ?? []), ...children.flatMap((c) => local.get(c.id) ?? [])]
+          .filter((n) => n.state !== "fallen" && n.state !== "muted" && n.shape !== "seed")
+          .sort((a, b) => (b.rank ?? 0.5) - (a.rank ?? 0.5) || byId(a, b))
+          .slice(0, LENS_LIST.max);
+        if (listed.length) {
+          const w = Math.max(sizes[i]!.width, Math.min(LENS_LIST.width, Math.max(...listed.map((n) => measure(n.label ?? n.id, "node").width))));
+          const h = sizes[i]!.height + 6 + listed.length * LENS_LIST.line;
+          const disc = labelDisc(w, h, viewport, 1, p) * 1.06;
+          heartTarget = Math.max(heartTarget, Math.min(Math.PI * disc * disc * 1.3, Math.abs(polyArea(poly)) / 3));
+        }
+      }
       const childCounts = children.map((c) => (local.get(c.id)?.length ?? 0) + 2);
       const labelSizes = children.map((c) => (c.label ? measure(c.label, "topic") : null));
       const tableNeed = labelSizes.map((m) => (m ? labelDisc(m.width, m.height, viewport, promised, p) * 1.05 : 0));

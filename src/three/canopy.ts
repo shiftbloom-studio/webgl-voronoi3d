@@ -6,8 +6,8 @@
 import * as THREE from "three";
 import { fitZoom } from "../core/camera.js";
 import { type Violation, checkFrame, checkGuarantees, leafRing, titleScale } from "../core/check.js";
-import { type Vec2, contains } from "../core/geometry.js";
-import { layoutCanopy, regionNeighbours, resolveParams } from "../core/layout.js";
+import { type Vec2, contains, polyArea } from "../core/geometry.js";
+import { LENS_LIST, layoutCanopy, regionNeighbours, resolveParams } from "../core/layout.js";
 import { type CanopyFrame, frameOf, interpolateLayout, layoutAt } from "../core/morph.js";
 import { MORPH, bloomEase, regrowOf, searchBoost } from "../core/motion.js";
 import { type CorridorGraph, type RhizomeLayout, corridorGraph, routeRhizome } from "../core/rhizome.js";
@@ -89,6 +89,9 @@ export interface Canopy {
 
 const TAU_MS = 120;
 const DIM = 0.78;
+/** The lens: opacity of the other regions' veil, and how far the camera may move in on the focused region. */
+const VEIL = 0.4;
+const LENS_ZOOM = 2.4;
 
 export function createCanopy(container: HTMLElement, initial: CanopyOptions): Canopy {
   let opts: CanopyOptions = { ...initial };
@@ -194,6 +197,15 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
   let corridors: CorridorGraph | null = null;
   let under: UnderBuffers | null = null;
   let routes: THREE.Group | null = null;
+  // The lens: the focused region stays solid while the others turn into a veil, roots run from its trunk to
+  // the hubs it shares, and its heart lists its most important notes.
+  let lensCrown: CrownBuffers | null = null;
+  let lensRoots: THREE.Group | null = null;
+  let lensNodes: Set<string> | null = null;
+  let lensHubs: Set<string> | null = null;
+  let lensList: { el: HTMLDivElement; items: HTMLDivElement[] } | null = null;
+  /** The tilt the view had when the lens opened, to go back to when it closes. */
+  let tiltBeforeLens: number | null = null;
   // Time dial (6.4): nodes newer than the cut are not drawn; nothing moves while scrubbing.
   let time: number | null = opts.time ?? null;
   const grown = (n: NodeInput | undefined) => !n || time === null || n.t === undefined || n.t <= time;
@@ -318,7 +330,11 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
       params: opts.params,
       more: strings.more,
     });
-    if (focus && !layout.regions.some((r) => r.id === focus)) focus = null;
+    if (focus && !layout.regions.some((r) => r.id === focus)) {
+      // The focused region is gone (folded into a group, or no longer given): the camera leaves the lens too.
+      focus = null;
+      setTarget(lensView());
+    }
     neighbours = linkNeighbours(opts.links ?? []);
     view = clampView(view, layout.params);
     target = clampView(target, layout.params);
@@ -333,6 +349,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     // A morph that is still running hands over where its cells are (`from`, from layoutAt). Its leaves sit
     // where the first or the interrupted target had them, not on these cells: they go, and regrow at the end.
     if (morph?.old) disposeLeaves(morph.old);
+    clearLens();
     const old = morph ? null : leaves;
     if (old) for (const m of Object.values(old.meshes)) m.removeFromParent();
     morph = null;
@@ -385,6 +402,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     morph = null;
     shown = null;
     showBelow(true);
+    buildLens();
   }
 
   function disposeLeaves(set: LeafBuffers) {
@@ -399,6 +417,8 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
       disposeObject(world);
     }
     world = new THREE.Group();
+    lensCrown = null;
+    lensRoots = null;
     const at = start ?? frameOf(layout);
     crowns = crownBuffers(at, layout.params, theme);
     world.add(crowns.mesh, crowns.lines);
@@ -412,14 +432,107 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     world.add(under.group);
     routes = null;
     buildRoutes();
-    applyDepth();
     scene.add(world);
     buildLabels();
+    if (!start) buildLens();
+    applyDepth();
     // New labels start in place, not stacked at the corner until the next frame.
     placeLabels(currentProjection());
     tree.update(layout, nodes, opts.hubs ?? []);
     paintLeaves();
     schedule();
+  }
+
+  function screenOfNode(id: string): { x: number; y: number } | null {
+    const lf = tuftOfNode(id)?.leaves.find((l) => l.node === id);
+    if (!lf) return null;
+    const at = leafAt(lf);
+    const [x, y] = toScreen(currentProjection(), at[0], at[1], at[2]);
+    return { x, y };
+  }
+
+  /** The notes a focused region's heart lists: its most important ones, by rank. */
+  function listedNotes(region: string): NodeInput[] {
+    return (layout?.tufts ?? [])
+      .filter((t) => t.region === region)
+      .flatMap((t) => t.leaves.map((l) => nodes.get(l.node)))
+      .filter((n): n is NodeInput => Boolean(n) && n!.state !== "fallen" && n!.state !== "muted" && n!.shape !== "seed")
+      .sort((a, b) => (b.rank ?? 0.5) - (a.rank ?? 0.5) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+      .slice(0, LENS_LIST.max);
+  }
+
+  function clearLens() {
+    for (const o of [lensCrown?.mesh, lensCrown?.lines, lensRoots]) {
+      if (!o) continue;
+      o.removeFromParent();
+      disposeObject(o);
+    }
+    lensCrown = null;
+    lensRoots = null;
+    lensNodes = null;
+    lensHubs = null;
+    lensList?.el.remove();
+    lensList = null;
+  }
+
+  function buildLens() {
+    clearLens();
+    const r = focus && layout && world && !morph ? layout.regions.find((x) => x.id === focus) : null;
+    if (!r || !layout || !world) {
+      applyDepth();
+      return;
+    }
+    const frame = frameOf(layout);
+    lensCrown = crownBuffers({ k: 0, regions: frame.regions.filter((x) => x.id === r.id), tufts: frame.tufts.filter((t) => t.region === r.id) }, layout.params, theme);
+    world.add(lensCrown.mesh, lensCrown.lines);
+    const mine = layout.tufts.filter((t) => t.region === r.id);
+    lensNodes = new Set(mine.flatMap((t) => t.leaves.map((l) => l.node)));
+    // Roots: this region's runners, from its trunk base along the corridors to every hub it shares, drawn in full.
+    const mineRunners = (rhizome?.runners ?? []).filter((x) => x.region === r.id);
+    lensHubs = new Set(mineRunners.map((x) => x.hub));
+    const g = -layout.params.trunk + 0.4;
+    const lines = mineRunners.map((x) => x.points.map((q): [number, number, number] => [q[0], g, q[1]]));
+    if (lines.length) {
+      lensRoots = routeBuffers(lines, theme.runner);
+      world.add(lensRoots);
+    }
+    // The heart's reading list: the region's notes by rank, as many as the heart holds at the current zoom.
+    const notes = listedNotes(r.id);
+    if (notes.length) {
+      const el = document.createElement("div");
+      el.style.cssText = `position:absolute;left:0;top:0;display:flex;flex-direction:column;align-items:center;will-change:transform;transition:opacity 240ms cubic-bezier(.22,1.1,.36,1);opacity:0`;
+      const items = notes.map((n) => {
+        const it = document.createElement("div");
+        it.dataset.node = n.id;
+        it.textContent = n.label ?? n.id;
+        it.style.cssText = `max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:${theme.fonts.node};line-height:${LENS_LIST.line}px;color:${theme.ink};opacity:.78;cursor:pointer;pointer-events:auto`;
+        it.addEventListener("pointerenter", () => {
+          if (!grown(nodes.get(n.id))) return;
+          hover = { type: "node", id: n.id };
+          opts.onHover?.(hover, screenOfNode(n.id));
+          paintLeaves();
+        });
+        it.addEventListener("pointerleave", () => {
+          if (hover?.id !== n.id) return;
+          hover = null;
+          opts.onHover?.(null, null);
+          paintLeaves();
+        });
+        it.addEventListener("click", (e) => {
+          e.stopPropagation();
+          // The keys (Escape, arrows) keep working on the canopy after a click on the list.
+          canvas.focus({ preventScroll: true });
+          select(n.id);
+        });
+        el.appendChild(it);
+        return it;
+      });
+      labelLayer.appendChild(el);
+      lensList = { el, items };
+    }
+    applyDepth();
+    paintLeaves();
+    placeLabels(currentProjection());
   }
 
   function buildLabels() {
@@ -499,6 +612,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     // Below the middle of the dial the titles move to the trunk bases on the ground, on a paper pill.
     const below = depth > 0.5;
     const taken: Rect[] = [];
+    const muted = `#${new THREE.Color(theme.ink).lerp(new THREE.Color(theme.paper), 0.4).getHexString()}`;
     for (const l of labels) {
       if (l.kind === "hub") continue;
       let at = l.at;
@@ -510,19 +624,99 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
         if (h && h.r > 0) [at, room] = [[h.c[0], 0, h.c[1]], h.r];
         else show = false;
       }
-      const [x, y] = toScreen(pr, at[0], at[1], at[2]);
+      let [x, y] = toScreen(pr, at[0], at[1], at[2]);
       let scale = 1;
+      // In the lens, everything outside the focused region steps back with its veil.
+      const away = lensCrown && !below && (l.kind === "title" ? l.id !== focus : !lensTufts().has(l.id));
       if (l.kind === "title") {
         scale = titleScale(room, pr.z, l.size.width, l.size.height, view.tilt);
-        l.el.style.background = below ? theme.paper : "";
-        l.el.style.borderRadius = below ? "10px" : "";
-        if (show) taken.push(rectAt(x, y, l.size.width * scale, l.size.height * scale));
+        // A title with a reading list under it shrinks back to its base size when the list needs the room.
+        if (lensList && l.id === focus && scale > 1 && !listFits(l.size.width * scale, l.size.height * scale, room * pr.z)) scale = 1;
+        // Below ground, and behind the lens's veil, a title sits on a paper pill so nothing shows through it.
+        l.el.style.background = below || away ? theme.paper : "";
+        l.el.style.borderRadius = below || away ? "10px" : "";
+        const w = l.size.width * scale;
+        const h = l.size.height * scale;
+        if (lensList && l.id === focus) {
+          const block = placeList(x, y, w, h, room * pr.z, show && !below);
+          y -= block / 2;
+          if (show) taken.push([x - w / 2, y - h / 2, x + w / 2, y - h / 2 + block + h]);
+        } else if (show) taken.push(rectAt(x, y, w, h));
       } else show = !morph && !below && view.zoom >= l.need - 1e-6;
       l.el.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) translate(-50%, -50%) scale(${scale.toFixed(3)})`;
-      l.el.style.opacity = show ? "1" : "0";
+      // Behind the veil, a title cut by the edge of the screen says less than none: it is hidden.
+      if (away && l.kind === "title" && show) {
+        const sr = safeRect(screen);
+        const w = (l.size.width * scale) / 2;
+        const h = (l.size.height * scale) / 2;
+        if (x - w < sr.x || x + w > sr.x + sr.w || y - h < sr.y || y + h > sr.y + sr.h) show = false;
+      }
+      l.el.style.opacity = show ? (away && l.kind !== "title" ? "0.45" : "1") : "0";
+      if (l.kind === "title") l.el.style.color = away ? muted : theme.ink;
     }
     placeHubLabels(pr, taken);
   }
+
+  let tuftsInLens: { of: Set<string> | null; ids: Set<string> } = { of: null, ids: new Set() };
+  function lensTufts(): Set<string> {
+    if (tuftsInLens.of !== lensNodes) tuftsInLens = { of: lensNodes, ids: new Set(layout?.tufts.filter((t) => t.region === focus).map((t) => t.id) ?? []) };
+    return tuftsInLens.ids;
+  }
+
+  /**
+   * The reading list under the focused region's title, inside the ellipse its heart's incircle makes on screen
+   * (radius `rx` px across, squashed by the tilt). Lines are dropped from the end until title and list fit.
+   * Returns how much taller the title block got (0 without a list).
+   */
+  /** How many list lines fit under a title of w x h px in the heart's ellipse (radius rx px across), and how wide. */
+  function listRoom(w: number, h: number, rx: number, count: number): { n: number; width: number } {
+    const ry = rx * Math.cos(view.tilt);
+    const inside = (dx: number, dy: number) => (dx / rx) ** 2 + (dy / ry) ** 2 <= 1;
+    for (let n = count; n > 0; n--) {
+      const block = 6 + n * LENS_LIST.line;
+      const top = -(h + block) / 2;
+      const bottom = top + h + block;
+      // The title's corners must lie inside the ellipse; the list is as wide as its bottom edge allows.
+      if (!inside(w / 2, top) || !inside(w / 2, top + h)) continue;
+      const width = Math.min(LENS_LIST.width, 2 * rx * Math.sqrt(Math.max(0, 1 - (bottom / ry) ** 2)) * 0.94);
+      if (width >= Math.min(120, rx)) return { n, width };
+    }
+    return { n: 0, width: 0 };
+  }
+
+  const liveItems = () => lensList?.items.filter((it) => grown(nodes.get(it.dataset.node ?? ""))) ?? [];
+
+  /** Whether a title this size leaves the list at least three lines (or all it has). */
+  function listFits(w: number, h: number, rx: number): boolean {
+    const count = liveItems().length;
+    return listRoom(w, h, rx, count).n >= Math.min(3, count);
+  }
+
+  /**
+   * The reading list under the focused region's title, inside the ellipse its heart's incircle makes on screen
+   * (radius `rx` px across, squashed by the tilt). Lines are dropped from the end until title and list fit.
+   * Returns how much taller the title block got (0 without a list).
+   */
+  function placeList(x: number, y: number, w: number, h: number, rx: number, on: boolean): number {
+    if (!lensList) return 0;
+    const live = liveItems();
+    const { n, width } = on ? listRoom(w, h, rx, live.length) : { n: 0, width: 0 };
+    for (const it of lensList.items) {
+      const k = live.indexOf(it);
+      it.style.display = k >= 0 && k < n ? "" : "none";
+    }
+    if (n <= 0) {
+      lensList.el.style.opacity = "0";
+      return 0;
+    }
+    const block = 6 + n * LENS_LIST.line;
+    const top = y - (h + block) / 2 + h + 6;
+    lensList.el.style.width = `${width.toFixed(0)}px`;
+    lensList.el.style.transform = `translate(${(x - width / 2).toFixed(1)}px, ${top.toFixed(1)}px)`;
+    lensList.el.style.opacity = "1";
+    return block;
+  }
+
 
   /**
    * Free labels (5.3): hub names go through one greedy solver in screen space. Blockers are the titles, every
@@ -531,18 +725,28 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
    */
   function placeHubLabels(pr: Projection, taken: Rect[]) {
     const hubs = labels.filter((l) => l.kind === "hub").sort((a, b) => (b.weight ?? 0) - (a.weight ?? 0) || (a.id < b.id ? -1 : 1));
-    const active = depth > 0.6 && !morph;
+    const below = depth > 0.6 && !morph;
+    // In the lens the hubs the focused region shares are named too: the ends of its roots.
+    const on = (id: string) => below || (Boolean(lensCrown) && !morph && Boolean(lensHubs?.has(id)));
     const safe = safeRect(screen);
+    // A hub name never lies on the solid canopy of the lens.
+    const lensPoly = lensCrown && !below ? ccw((layout?.regions.find((r) => r.id === focus)?.poly ?? []).map((q) => toScreen(pr, q[0], 0, q[1]))) : null;
+    const onLens = (c: Rect) =>
+      Boolean(lensPoly && lensPoly.length >= 3) &&
+      ([[c[0], c[1]], [c[2], c[1]], [c[0], c[3]], [c[2], c[3]], [(c[0] + c[2]) / 2, (c[1] + c[3]) / 2]] as Vec2[]).some((q) => contains(lensPoly!, q));
     const dots = hubs.map((l) => {
       const [x, y] = toScreen(pr, l.at[0], l.at[1], l.at[2]);
       const r = (l.dot ?? 1) * pr.z + 2;
       return { x, y, r };
     });
-    if (active) for (const d of dots) taken.push([d.x - d.r, d.y - d.r, d.x + d.r, d.y + d.r]);
+    hubs.forEach((l, i) => {
+      const d = dots[i]!;
+      if (on(l.id)) taken.push([d.x - d.r, d.y - d.r, d.x + d.r, d.y + d.r]);
+    });
     hubs.forEach((l, i) => {
       const { x, y, r } = dots[i]!;
       let spot: Rect | null = null;
-      if (active) {
+      if (on(l.id)) {
         const w = l.size.width;
         const h = l.size.height;
         const off = r + 6;
@@ -551,7 +755,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
         for (const s of order) {
           const c = sides[s]!;
           const inside = c[0] >= safe.x && c[1] >= safe.y && c[2] <= safe.x + safe.w && c[3] <= safe.y + safe.h;
-          if (inside && !taken.some((t) => overlaps(c, t))) {
+          if (inside && !taken.some((t) => overlaps(c, t)) && !onLens(c)) {
             spot = c;
             l.side = s;
             break;
@@ -579,7 +783,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     const size = new THREE.Matrix4();
     for (const ref of set.refs.values()) {
       const mesh = set.meshes[ref.mesh]!;
-      const lit = (!hl || hl.has(ref.node.id)) && (!near || near.has(ref.node.id)) && ref.node.state !== "muted";
+      const lit = (!hl || hl.has(ref.node.id)) && (!near || near.has(ref.node.id)) && (!lensNodes || lensNodes.has(ref.node.id)) && ref.node.state !== "muted";
       c.copy(ref.color);
       if (!lit) c.lerp(ref.tone, DIM);
       mesh.setColorAt(ref.index, c);
@@ -599,15 +803,21 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
   /** Depth dial (6.3): the canopy fades, footprint outlines and full-colour runners come up. */
   function applyDepth() {
     const d = depth;
-    const fade = (m: THREE.Material) => {
-      m.transparent = d > 0.05;
-      m.opacity = 1 - 0.93 * d;
-      m.depthWrite = d <= 0.05;
+    const fade = (m: THREE.Material, cap = 1) => {
+      const o = Math.min(cap, 1 - 0.93 * d);
+      m.transparent = o < 0.999;
+      m.opacity = o;
+      m.depthWrite = !m.transparent;
       m.needsUpdate = true;
     };
     if (crowns) {
-      fade(crowns.mesh.material);
-      crowns.lines.material.opacity = 0.16 * (1 - d) + 0.03 * d;
+      // In the lens the whole canopy is the veil; the focused region is drawn again, solid, over its own part of it.
+      fade(crowns.mesh.material, lensCrown ? VEIL : 1);
+      crowns.lines.material.opacity = (0.16 * (1 - d) + 0.03 * d) * (lensCrown ? VEIL : 1);
+    }
+    if (lensCrown) {
+      fade(lensCrown.mesh.material);
+      lensCrown.lines.material.opacity = 0.16 * (1 - d) + 0.03 * d;
     }
     for (const set of [leaves, morph?.old]) if (set) fade(set.material);
     // Below the middle of the dial the canopy is a veil: routes are drawn over it, so they never disappear behind it.
@@ -846,10 +1056,34 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
    */
   function lensView(): Partial<View> {
     const r = focus && layout ? layout.regions.find((x) => x.id === focus) : null;
-    if (!r || !layout) return { zoom: 1, center: [0, 0] };
+    if (!r || !layout) {
+      // Leaving the lens: back to the overview, at the tilt the view had before it opened.
+      const tilt = tiltBeforeLens ?? target.tilt;
+      tiltBeforeLens = null;
+      return { zoom: 1, center: [0, 0], tilt };
+    }
+    // The camera moves in on the region and tilts as far as the guarantees allow, so its trunk and roots show
+    // below it. Zoomed so the region and the ground under it fill the safe rectangle.
+    const p = layout.params;
+    tiltBeforeLens ??= target.tilt;
+    const extent = Math.max(...r.poly.map((q) => Math.hypot(q[0] - r.c[0], q[1] - r.c[1])));
+    const fit = (p.bedRadius * 0.95) / (extent + p.trunk * 0.35);
     const need = Math.max(1, ...layout.tufts.filter((t) => t.region === r.id && t.label && Number.isFinite(t.labelZoom)).map((t) => t.labelZoom));
-    if (need <= 1 || need > 1.6) return { zoom: 1, center: [0, 0] };
-    return viewOn(target, screen, layout.params, r.c[0], 0, r.c[1], need * 1.002);
+    // The whole region stays in view: topic names that need more than a little past that wait for the zoom.
+    const zoom = Math.min(LENS_ZOOM, Math.max(1, Math.min(Math.max(fit, need * 1.002), fit * 1.12)));
+    const at = { ...target, tilt: p.maxTilt };
+    // On a small screen the heart can be too small for its list even then: the camera moves in on the heart instead,
+    // until the title and the first three notes fit.
+    const count = Math.min(3, listedNotes(r.id).length);
+    if (count && r.heart.r > 0) {
+      const z1 = projection({ ...at, zoom: 1, center: [0, 0] }, screen, p).z;
+      const block = r.titleSize.height + 6 + count * LENS_LIST.line;
+      const rx = Math.max(r.titleSize.width / 2 + 8, (block / (2 * Math.cos(p.maxTilt))) * 1.25);
+      const forList = rx / (r.heart.r * z1);
+      // Aimed a little below the heart, so the screen shows its crowns and the ground under them.
+      if (forList > zoom) return viewOn(at, screen, p, r.heart.c[0], -p.trunk * 0.3, r.heart.c[1], Math.min(LENS_ZOOM * 1.5, forList));
+    }
+    return viewOn(at, screen, p, r.c[0], -p.trunk * 0.35, r.c[1], zoom);
   }
 
   function announce(item: TreeItem) {
@@ -1078,6 +1312,11 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
 
   // ---------------------------------------------------------------- size
   let resizeTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The first layout; a lens open from the start gets its camera at once (a given view keeps its turn and tilt to return to). */
+  function firstLayout() {
+    relayout();
+    if (focus) setTarget(lensView(), false);
+  }
   const resize = () => {
     const r = root.getBoundingClientRect();
     const w = Math.max(1, Math.round(r.width));
@@ -1087,7 +1326,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     screen.width = w;
     screen.height = h;
     renderer.setSize(w, h, false);
-    if (first) relayout();
+    if (first) firstLayout();
     else {
       schedule();
       // Titles are sized for the viewport; recompute once the size has settled.
@@ -1098,7 +1337,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
   const ro = typeof ResizeObserver === "function" ? new ResizeObserver(resize) : null;
   ro?.observe(root);
   resize();
-  if (!layout) relayout();
+  if (!layout) firstLayout();
   document.fonts?.ready.then(() => {
     if (disposed || opts.measure) return;
     measure = canvasMeasure(theme);
@@ -1250,6 +1489,7 @@ function sameHighlight(a: Highlight, b: Highlight): boolean {
 }
 
 const xy = (s: Vec2) => ({ x: s[0], y: s[1] });
+const ccw = (P: Vec2[]): Vec2[] => (polyArea(P) < 0 ? [...P].reverse() : P);
 
 function sameView(a: Partial<View>, b: View): boolean {
   return (

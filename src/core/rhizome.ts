@@ -30,6 +30,8 @@ export interface RhizomeLayout {
   strands: Strand[];
   /** From the corridor corner into the region, to its trunk base. */
   roots: (Strand & { region: string })[];
+  /** Each runner whole: from a region's trunk base along the corridors to the hub's junction (plan coordinates). */
+  runners: { hub: string; region: string; points: Vec2[] }[];
   /** Hubs that found no free junction or no region: listed in the outline tree, not drawn. */
   dropped: string[];
 }
@@ -133,6 +135,7 @@ export function routeRhizome(layout: CanopyLayout, hubsIn: readonly HubInput[]):
   const load = new Map<string, number>();
   const hubs: PlacedHub[] = [];
   const roots: RhizomeLayout["roots"] = [];
+  const runners: RhizomeLayout["runners"] = [];
   const dropped: string[] = [];
   const order = [...hubsIn].sort((a, b) => (b.weight ?? 1) - (a.weight ?? 1) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   for (const h of order) {
@@ -176,6 +179,7 @@ export function routeRhizome(layout: CanopyLayout, hubsIn: readonly HubInput[]):
       }
       const region = layout.regions[cells[n]!]!;
       roots.push({ a: verts.get(end)!.p, b: region.c, load: w, region: region.id });
+      runners.push({ hub: h.id, region: region.id, points: [region.c, ...path.map((k) => verts.get(k)!.p)] });
     });
   }
   const strands = [...load]
@@ -184,7 +188,7 @@ export function routeRhizome(layout: CanopyLayout, hubsIn: readonly HubInput[]):
       const [a, b] = id.split("|") as [string, string];
       return { a: verts.get(a)!.p, b: verts.get(b)!.p, load: l };
     });
-  return { hubs, strands, roots, dropped };
+  return { hubs, strands, roots, runners, dropped };
 }
 
 /** Corridor routes between regions, for drawing links below ground (spec 6.3). */

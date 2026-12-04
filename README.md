@@ -75,7 +75,7 @@ import { Voronoi3D } from "@shiftbloom-studio/webgl-voronoi3d/react";
 />;
 ```
 
-Opening or leaving the lens, and a new search, morph the canopy: cells and crowns move through valid frames (600 ms; a jump with reduced motion), leaves shrink away and regrow at their new slots. Pass `highlight` as a `Map` of node id to weight and the regions with hits grow (`searchBoost`, no region beyond 40 % of the shares); a `Set` only dims.
+In the lens the camera moves in on the focused region and tilts as far as the guarantees allow. The region takes room by what it holds (a handful of notes takes less than a full topic tree), stays solid while the other regions turn into a veil, and shows its roots: its runners along the corridors to every hub it shares, with the hubs named. Its heart lists its most important notes (by `rank`, as many as fit under the title; hover one to find its leaf, click it to select it); on a small screen the camera moves in on the heart until the first three fit. `rhizome.runners` gives each runner whole, from trunk base to hub. Opening or leaving the lens, and a new search, morph the canopy: cells and crowns move through valid frames (600 ms; a jump with reduced motion), leaves shrink away and regrow at their new slots. Pass `highlight` as a `Map` of node id to weight and the regions with hits grow (`searchBoost`, no region beyond 40 % of the shares); a `Set` only dims.
 
 ## Below ground
 
