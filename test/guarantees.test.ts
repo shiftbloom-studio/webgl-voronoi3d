@@ -161,6 +161,7 @@ describe("lens", () => {
       [["finance", "home", null], [0.5, 0.05]],
       [["home", "garden", null], [0.05, 0.5]],
       [["home", "garden", null], [0.8, 0.05]],
+      // Two interruptions back to the overview (1280 seed 7): the inbox title must stay inside its heart.
       [["inbox", "garden", null], [0.05, 0.8]],
       // The same target asked for again mid-morph (a search refresh), then another one.
       [["garden", "garden", "library"], [0.05, 0.5]],
