@@ -1,0 +1,23 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`without level-3 regions the layout is what it was before the city > 1.8x the nodes, seed 5 1`] = `"c1d344391d50c822540d9f181bd05d7a2389999f3ad3c85d4640bdf53b753633"`;
+
+exports[`without level-3 regions the layout is what it was before the city > desktop, seed 7 1`] = `"849bd03248da72ce6f15eb941377fa403e3084cdc51ed96c9d86fec11d5859df"`;
+
+exports[`without level-3 regions the layout is what it was before the city > desktop, seed 21 1`] = `"254e40b9eb001690f439983561116c3c3d56818ac071f10b216bfe125c688349"`;
+
+exports[`without level-3 regions the layout is what it was before the city > desktop, seed 99 1`] = `"014d003618215a264afff48e44c6de75a429e8195f1f90849a835bee633fa512"`;
+
+exports[`without level-3 regions the layout is what it was before the city > lens on inbox, seed 7 1`] = `"63aa11f5315baad7714fa87edc73d450ba9bfd9bec879b5200967fd9870b2549"`;
+
+exports[`without level-3 regions the layout is what it was before the city > lens on library, seed 7 1`] = `"049a894d73b050410b5d8a221332b0ae8b9379093b0bc817cf7651d5e33962ce"`;
+
+exports[`without level-3 regions the layout is what it was before the city > lens on studio, seed 99 1`] = `"2ae43e05f60f4305d4f46ce13838df4806253844ea7a816530ef1fc2d7aa6d33"`;
+
+exports[`without level-3 regions the layout is what it was before the city > panel inset, seed 21 1`] = `"ba29f6564f33b4a374cc1fda51a7617ce2e2a7bd9dde77745ca14b5f20d54fe2"`;
+
+exports[`without level-3 regions the layout is what it was before the city > phone (grouped), seed 7 1`] = `"1cb1ce62f81603431fc831dc61e460abff6bde0d37a4c6fabc244803c75b93f2"`;
+
+exports[`without level-3 regions the layout is what it was before the city > tall, seed 21 1`] = `"5fa1f170892cc07691a107db1d029ebb2eaf3abc46971e64e58de8f0c3ec9a80"`;
+
+exports[`without level-3 regions the layout is what it was before the city > wide, seed 7 1`] = `"406b7e6bb6061ca063aad39576f58b7f1613cbd88b128c5408fd6a18ed5c1ab7"`;
