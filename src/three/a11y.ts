@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //
-// A real DOM tree that mirrors the canopy (regions > topics > nodes, then the hubs below ground), with WAI-ARIA
+// A real DOM tree that mirrors the canopy (regions > topics > buildings > nodes, then the hubs below ground), with WAI-ARIA
 // tree keys and a roving tabindex. The canvas is aria-hidden; this tree is what assistive technology reads and drives.
 
 import type { CanopyLayout, HubInput, NodeInput } from "../core/types.js";
@@ -8,7 +8,8 @@ import type { CanopyLayout, HubInput, NodeInput } from "../core/types.js";
 export type TreeItem =
   | { type: "region"; id: string }
   | { type: "topic"; id: string; region: string }
-  | { type: "node"; id: string; region: string; tuft: string }
+  | { type: "building"; id: string; region: string; tuft: string }
+  | { type: "node"; id: string; region: string; tuft: string; building?: string }
   | { type: "below"; id: "" }
   | { type: "hub"; id: string };
 
@@ -75,11 +76,12 @@ export class OutlineTree {
   /** Moves the tree's focus marker to an item (without taking DOM focus), expanding its ancestors. */
   reveal(item: TreeItem): void {
     if (item.type === "hub") this.expand(this.find("below:"));
-    else if (item.type === "topic" || item.type === "node") this.expand(this.find(`region:${item.region}`));
-    if (item.type === "node") {
+    else if (item.type === "topic" || item.type === "node" || item.type === "building") this.expand(this.find(`region:${item.region}`));
+    if (item.type === "node" || item.type === "building") {
       const topic = this.find(`topic:${item.tuft}`);
       if (topic) this.expand(topic);
     }
+    if (item.type === "node" && item.building) this.expand(this.find(`building:${item.building}`));
     const li = this.find(keyOf(item));
     if (li) this.setCurrent(li);
   }
@@ -119,13 +121,21 @@ export class OutlineTree {
       for (const tid of r.tufts) {
         const t = layout.tufts.find((x) => x.id === tid);
         if (!t) continue;
-        const shown = t.leaves.filter((lf) => this.shows(lf.node));
+        // A quarter counts what stands on it too.
+        const shown = [...t.leaves, ...layout.buildings.filter((b) => b.tuft === t.id).flatMap((b) => b.leaves)].filter((lf) => this.shows(lf.node));
         if (t.label) group.appendChild(this.item(`topic:${t.id}`, 2, `${t.label}, ${shown.length}`, true));
         else for (const lf of shown) group.appendChild(this.item(`node:${lf.node}`, 2, this.nodes.get(lf.node)?.label ?? lf.node, false));
       }
+    } else if (key.startsWith("building:")) {
+      const b = layout.buildings.find((x) => `building:${x.id}` === key);
+      if (!b) return;
+      for (const lf of b.leaves.filter((x) => this.shows(x.node))) group.appendChild(this.item(`node:${lf.node}`, 4, this.nodes.get(lf.node)?.label ?? lf.node, false));
     } else {
       const t = layout.tufts.find((x) => `topic:${x.id}` === key);
       if (!t) return;
+      // Its buildings first (each opens to its own nodes), then the nodes on the quarter itself.
+      for (const b of layout.buildings.filter((x) => x.tuft === t.id))
+        group.appendChild(this.item(`building:${b.id}`, 3, `${b.label}, ${b.leaves.filter((x) => this.shows(x.node)).length}`, true));
       for (const lf of t.leaves.filter((x) => this.shows(x.node))) group.appendChild(this.item(`node:${lf.node}`, 3, this.nodes.get(lf.node)?.label ?? lf.node, false));
     }
     li.appendChild(group);
@@ -181,6 +191,12 @@ export class OutlineTree {
     if (key === "below:") return { type: "below", id: "" };
     if (key.startsWith("hub:")) return { type: "hub", id };
     if (key.startsWith("topic:")) return { type: "topic", id, region: layout.tufts.find((t) => t.id === id)?.region ?? "" };
+    if (key.startsWith("building:")) {
+      const b = layout.buildings.find((x) => x.id === id);
+      return { type: "building", id, region: b?.region ?? "", tuft: b?.tuft ?? "" };
+    }
+    const building = layout.buildings.find((b) => b.leaves.some((l) => l.node === id));
+    if (building) return { type: "node", id, region: building.region, tuft: building.tuft, building: building.id };
     const tuft = layout.tufts.find((t) => t.leaves.some((l) => l.node === id));
     return { type: "node", id, region: tuft?.region ?? "", tuft: tuft?.id ?? "" };
   }

@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: MIT
 
+import type { Block, BuildingForm } from "./block.js";
 import type { Crown } from "./crown.js";
 import type { Polygon, Vec2 } from "./geometry.js";
 
 export interface RegionInput {
   id: string;
-  /** null or absent = top level. Two levels are laid out. */
+  /**
+   * null or absent = top level (a district). A region whose parent is a top-level region is a topic (a quarter);
+   * one whose parent is a topic is a building on that quarter. Deeper levels fold into their building.
+   */
   parent?: string | null;
   /** Shown in the cell; the full text also goes to the accessibility tree. */
   label: string;
@@ -15,11 +19,13 @@ export interface RegionInput {
   weight?: number;
   /** Top level only: keep at the centre of the bed. */
   pin?: boolean;
+  /** Buildings only: the form to build. Default: picked by the number of nodes the building holds. */
+  form?: BuildingForm;
 }
 
 export interface NodeInput {
   id: string;
-  /** A leaf region (or a top-level region without children). */
+  /** The region the node belongs to: a top-level region, a topic, or a building. */
   region: string;
   label?: string;
   /** 0..1; higher sits closer to the table and gets a label first. */
@@ -60,7 +66,7 @@ export interface Viewport {
   inset?: Inset;
 }
 
-export type LabelRole = "title" | "caption" | "topic" | "node" | "hub";
+export type LabelRole = "title" | "caption" | "topic" | "node" | "hub" | "building";
 export type Measure = (text: string, role: LabelRole) => { width: number; height: number };
 
 export interface Params {
@@ -81,6 +87,17 @@ export interface Params {
   maxRing: number;
   leafAspect: number;
   leafFill: number;
+  /** Width of the streets between the buildings on a quarter. */
+  gapBlock: number;
+  /** No building is taller than this. */
+  blockHeight: number;
+  /** Zoom (x overview) for which the roofs of buildings are sized to hold their names outside the lens. */
+  buildingZoom: number;
+  /**
+   * In the lens, the most of a quarter's table that the plaza may take so that the quarter's name shows as soon
+   * as the lens has opened. A name that needs more waits for the zoom, and the buildings keep the table.
+   */
+  plazaShare: number;
 }
 
 export interface LayoutOptions {
@@ -103,6 +120,55 @@ export interface LeafLayout {
   facet: number;
   a: number;
   b: number;
+  /** Set when the leaf sits on a building: its id. `tuft` is then the quarter the building stands on. */
+  building?: string;
+}
+
+/** The square in the middle of a quarter that carries buildings: the quarter's own name sits here. */
+export interface PlazaLayout {
+  c: Vec2;
+  r: number;
+  poly: Polygon;
+}
+
+/** What a quarter with buildings adds to its tuft. */
+export interface CityLayout {
+  plaza: PlazaLayout;
+  /** Ids of the buildings drawn on this quarter. */
+  buildings: string[];
+  /** Table radius as a share of the tuft's inradius, and the smallest ring it keeps. Kept for the morph. */
+  tableShare: number;
+  minRing: number;
+  /** Sub-diagram on the table: site 0 is the plaza, site k + 1 the k-th building of `ids`. Kept for the morph. */
+  sub: { ids: (string | null)[]; sites: Vec2[]; weights: number[]; roofRadius: number[]; forms: (BuildingForm | null)[] };
+}
+
+export interface BuildingLayout {
+  id: string;
+  /** The top-level region (district). */
+  region: string;
+  /** The quarter it stands on (`TuftLayout.id`). */
+  tuft: string;
+  label: string;
+  /** Its share of the quarter's table. */
+  plot: Polygon;
+  /** The lot: the plot without half a street on every side. */
+  lot: Polygon;
+  /** Footprint of the block: a rectangle on the lot. */
+  poly: Polygon;
+  /** Height it stands on: the quarter's table. */
+  base: number;
+  /** The form that was built: the region's `form`, or the default for its number of nodes. */
+  form: BuildingForm;
+  block: Block;
+  /** Zoom (x overview) from which the name fits on the roof. Infinity for unnamed buildings. */
+  labelZoom: number;
+  labelSize: { width: number; height: number } | null;
+  /** Roof radius the name asks for at the zoom it is sized for. */
+  roofRadius: number;
+  /** Set when the name is drawn on two lines. `labelSize` is that of the lines. */
+  labelLines?: string[];
+  leaves: LeafLayout[];
 }
 
 export interface TuftLayout {
@@ -116,6 +182,10 @@ export interface TuftLayout {
   labelSize: { width: number; height: number } | null;
   tableRadius: number;
   leaves: LeafLayout[];
+  /** Only on a quarter that carries buildings. */
+  city?: CityLayout;
+  /** Set when the name is drawn on two lines (a long name on a quarter with buildings). `labelSize` is that of the lines. */
+  labelLines?: string[];
 }
 
 export interface HeartLayout {
@@ -151,10 +221,12 @@ export interface CanopyLayout {
   bed: Polygon;
   regions: RegionLayout[];
   tufts: TuftLayout[];
+  /** The buildings of the city level; empty when no region has a topic as its parent. */
+  buildings: BuildingLayout[];
   /** Top-level sites and power weights, by region order. */
   sites: Record<string, Vec2>;
   weights: Record<string, number>;
-  /** Node id -> region id it was placed in (after grouping). */
+  /** Node id -> id of the topic, building or region it was placed on (after grouping). */
   nodeRegion: Record<string, string>;
   focus: string | null;
   areaError: number;

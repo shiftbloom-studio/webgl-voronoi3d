@@ -4,9 +4,11 @@
 // the cells, hearts and crowns are recomputed from them, so every frame is a real partition with real
 // crowns and the occlusion guarantee holds mid-flight. Leaves do not ride along.
 
+import type { Block, BuildingForm } from "./block.js";
+import { blockOn } from "./city.js";
 import { crown, type Crown } from "./crown.js";
-import { type Polygon, type Vec2, incircle, insetPoly, polyArea, powerCells } from "./geometry.js";
-import type { CanopyLayout, HeartLayout, RegionLayout } from "./types.js";
+import { type Polygon, type Vec2, incircle, insetPoly, polyArea, powerCells, reach } from "./geometry.js";
+import type { BuildingLayout, CanopyLayout, CityLayout, HeartLayout, RegionLayout, TuftLayout } from "./types.js";
 
 export interface FrameRegion {
   id: string;
@@ -27,6 +29,21 @@ export interface FrameTuft {
   crown: Crown;
   labelSize: { width: number; height: number } | null;
   tableRadius: number;
+  /** Only on a quarter that carries buildings. */
+  city?: CityLayout;
+}
+
+export interface FrameBuilding {
+  id: string;
+  region: string;
+  tuft: string;
+  label: string;
+  plot: Polygon;
+  lot: Polygon;
+  poly: Polygon;
+  base: number;
+  block: Block;
+  labelSize: { width: number; height: number } | null;
 }
 
 export interface CanopyFrame {
@@ -34,6 +51,8 @@ export interface CanopyFrame {
   k: number;
   regions: FrameRegion[];
   tufts: FrameTuft[];
+  /** The buildings on the quarters, rebuilt on this frame's tables. */
+  buildings: FrameBuilding[];
 }
 
 const lerp = (a: number, b: number, k: number) => a + (b - a) * k;
@@ -46,7 +65,8 @@ export function frameOf(layout: CanopyLayout, k = 0): CanopyFrame {
     k,
     // A region squeezed to nothing in a layout between two others (layoutAt) has no polygon and is not drawn.
     regions: layout.regions.filter((r) => r.poly.length >= 3).map((r) => ({ id: r.id, label: r.label, caption: r.caption, poly: r.poly, tone: r.tone, titleSize: r.titleSize, heart: r.heart, tufts: r.tufts })),
-    tufts: layout.tufts.map((t) => ({ id: t.id, region: t.region, label: t.label, poly: t.poly, crown: t.crown, labelSize: t.labelSize, tableRadius: t.tableRadius })),
+    tufts: layout.tufts.map((t) => ({ id: t.id, region: t.region, label: t.label, poly: t.poly, crown: t.crown, labelSize: t.labelSize, tableRadius: t.tableRadius, ...(t.city ? { city: t.city } : {}) })),
+    buildings: layout.buildings.map((b) => ({ id: b.id, region: b.region, tuft: b.tuft, label: b.label, plot: b.plot, lot: b.lot, poly: b.poly, base: b.base, block: b.block, labelSize: b.labelSize })),
   };
 }
 
@@ -109,6 +129,17 @@ function blend(a: CanopyLayout, b: CanopyLayout, k: number): { frame: CanopyFram
 
   const regions: FrameRegion[] = [];
   const tufts: FrameTuft[] = [];
+  const buildings: FrameBuilding[] = [];
+  const buildingA = new Map(a.buildings.map((x) => [x.id, x]));
+  const buildingB = new Map(b.buildings.map((x) => [x.id, x]));
+  /** The city of a quarter at this frame: both ends blended when they carry the same buildings, else the nearer end's. */
+  const cityAt = (id: string): CitySpec | null => {
+    const ca = specOf(tuftA.get(id));
+    const cb = specOf(tuftB.get(id));
+    if (ca && cb && ca.ids.length === cb.ids.length && ca.ids.every((x, i) => x === cb.ids[i])) return mixCity(ca, cb, t);
+    return t < 0.5 ? ca : cb;
+  };
+  const labelOf = (id: string) => buildingB.get(id) ?? buildingA.get(id);
   const midRegions: RegionLayout[] = [];
   ids.forEach((id, i) => {
     const ra = a.regions[i]!;
@@ -133,7 +164,8 @@ function blend(a: CanopyLayout, b: CanopyLayout, k: number): { frame: CanopyFram
       const from = t < 0.5 ? a : b;
       const sub = place(src, circle.c, circle.r, src.sub.sites, src.sub.weights);
       fitSub(sub, poly, shares(src), src.titleDisc, p.gapTuft);
-      tufts.push(...subTufts(src, sub, poly, from === a ? tuftA : tuftB, (j) => src.sub.tableRadius[j]!, p));
+      const own = from === a ? tuftA : tuftB;
+      tufts.push(...subTufts(src, sub, poly, own, (j) => src.sub.tableRadius[j]!, p, (tid) => specOf(own.get(tid)), labelOf, buildings));
       const heart = heartOf(sub, poly, p.gapTuft);
       regions.push({ ...base, heart, tufts: src.tufts });
       mid(src, sub, src.sub.tableRadius, src.titleDisc, heart);
@@ -156,7 +188,7 @@ function blend(a: CanopyLayout, b: CanopyLayout, k: number): { frame: CanopyFram
       p.gapTuft,
     );
     const tableRadius = rb.sub.tableRadius.map((x, j) => lerp(ra.sub.tableRadius[j]!, x, t));
-    tufts.push(...subTufts(rb, sub, poly, tuftB, (j) => tableRadius[j]!, p));
+    tufts.push(...subTufts(rb, sub, poly, tuftB, (j) => tableRadius[j]!, p, cityAt, labelOf, buildings));
     const heart = heartOf(sub, poly, p.gapTuft);
     regions.push({ ...base, heart, tufts: rb.tufts });
     mid(rb, sub, tableRadius, Math.max(ra.titleDisc, rb.titleDisc), heart);
@@ -164,17 +196,122 @@ function blend(a: CanopyLayout, b: CanopyLayout, k: number): { frame: CanopyFram
   // The tufts of the layout in between: where the frame draws them, with the leaves of the nearer end.
   const near = t < 0.5 ? tuftA : tuftB;
   const midTufts = tufts.map((ft) => {
-    const src = near.get(ft.id) ?? tuftB.get(ft.id) ?? tuftA.get(ft.id)!;
-    return { ...src, poly: ft.poly, crown: ft.crown, tableRadius: ft.tableRadius };
+    const { city: _, ...src } = near.get(ft.id) ?? tuftB.get(ft.id) ?? tuftA.get(ft.id)!;
+    return { ...src, poly: ft.poly, crown: ft.crown, tableRadius: ft.tableRadius, ...(ft.city ? { city: ft.city } : {}) };
+  });
+  const nearBuilding = t < 0.5 ? buildingA : buildingB;
+  const midBuildings = buildings.map((fb): BuildingLayout => {
+    const src = nearBuilding.get(fb.id) ?? buildingB.get(fb.id) ?? buildingA.get(fb.id)!;
+    return { ...src, tuft: fb.tuft, region: fb.region, plot: fb.plot, lot: fb.lot, poly: fb.poly, base: fb.base, block: fb.block };
   });
   const layout: CanopyLayout = {
     ...b,
     regions: midRegions,
     tufts: midTufts,
+    buildings: midBuildings,
     sites: Object.fromEntries(ids.map((id, i) => [id, sites[i]!])),
     weights: Object.fromEntries(ids.map((id, i) => [id, weights[i]!])),
   };
-  return { frame: { k: t, regions, tufts }, layout };
+  return { frame: { k: t, regions, tufts, buildings }, layout };
+}
+
+/**
+ * A quarter's city in the frame of its own table, so it scales and moves with the tuft. A site is kept as its
+ * direction from the table's centre and how far it is toward the rim that way (0 at the centre, 1 on the rim).
+ * A table that gets long and thin on its way keeps its sites spread over its whole length; measured by the
+ * table's inradius they bunched up in the middle, and the plots around them were slivers without a block.
+ */
+interface CitySpec {
+  tableShare: number;
+  minRing: number;
+  ids: (string | null)[];
+  sites: Vec2[];
+  weights: number[];
+  /** Share of the table's area that the plaza and each plot have. */
+  shares: number[];
+  /** Roof radius each name asks for, in world units (it does not scale with the tuft). */
+  roofRadius: number[];
+  forms: (BuildingForm | null)[];
+}
+
+/** A point on the table as direction times its share of the way to the rim. */
+function toRim(table: Polygon, c: Vec2, v: Vec2): Vec2 {
+  const d = Math.hypot(v[0] - c[0], v[1] - c[1]);
+  if (d < 1e-9) return [0, 0];
+  const far = reach(table, c, (v[0] - c[0]) / d, (v[1] - c[1]) / d);
+  return Number.isFinite(far) && far > 1e-9 ? [(v[0] - c[0]) / far, (v[1] - c[1]) / far] : [0, 0];
+}
+
+function fromRim(table: Polygon, c: Vec2, u: Vec2): Vec2 {
+  const d = Math.hypot(u[0], u[1]);
+  if (d < 1e-9) return [c[0], c[1]];
+  const far = reach(table, c, u[0] / d, u[1] / d);
+  return Number.isFinite(far) ? [c[0] + u[0] * far, c[1] + u[1] * far] : [c[0], c[1]];
+}
+
+const specCache = new WeakMap<TuftLayout, CitySpec | null>();
+function specOf(tuft: TuftLayout | undefined): CitySpec | null {
+  if (!tuft?.city) return null;
+  let out = specCache.get(tuft);
+  if (out === undefined) {
+    const { city, crown: cr } = tuft;
+    const s = cr.tableRadius;
+    const area = cr.table.length >= 3 ? Math.abs(polyArea(cr.table)) : 0;
+    if (s <= 1e-9 || area <= 0) out = null;
+    else {
+      out = {
+        tableShare: city.tableShare,
+        minRing: city.minRing,
+        ids: city.sub.ids,
+        sites: city.sub.sites.map((v) => toRim(cr.table, cr.c, v)),
+        weights: city.sub.weights.map((w) => w / (s * s)),
+        shares: powerCells(cr.table, city.sub.sites, city.sub.weights).map((c) => (c.length ? Math.abs(polyArea(c)) : 0) / area),
+        roofRadius: city.sub.roofRadius,
+        forms: city.sub.forms,
+      };
+    }
+    specCache.set(tuft, out);
+  }
+  return out;
+}
+
+function mixCity(a: CitySpec, b: CitySpec, t: number): CitySpec {
+  return {
+    tableShare: lerp(a.tableShare, b.tableShare, t),
+    minRing: lerp(a.minRing, b.minRing, t),
+    ids: b.ids,
+    sites: a.sites.map((s, j): Vec2 => [lerp(s[0], b.sites[j]![0], t), lerp(s[1], b.sites[j]![1], t)]),
+    weights: a.weights.map((w, j) => lerpWeight(w, b.weights[j]!, t)),
+    shares: a.shares.map((x, j) => lerp(x, b.shares[j]!, t)),
+    roofRadius: a.roofRadius.map((x, j) => lerp(x, b.roofRadius[j]!, t)),
+    forms: b.forms,
+  };
+}
+
+/** The plaza and the blocks of a quarter on this frame's table. Blocks go to `out`; the city (for the layout in between) is returned. */
+function cityOn(tuft: { id: string; region: string }, cr: Crown, spec: CitySpec, p: CanopyLayout["params"], source: (id: string) => BuildingLayout | undefined, out: FrameBuilding[]): CityLayout | undefined {
+  const table = cr.table;
+  const s = cr.tableRadius;
+  if (table.length < 3 || s <= 1e-9) return undefined;
+  const sites = spec.sites.map((v) => fromRim(table, cr.c, v));
+  const weights = spec.weights.map((w) => w * s * s);
+  const area = Math.abs(polyArea(table));
+  const targets = spec.shares.map((x) => Math.max(x, 1e-4) * area);
+  // Weights lerped between two layouts can leave a plot with no ground at all, and uncapped steps from there
+  // run away instead of bringing it back. Capped at the distance to the nearest site, every site keeps a plot.
+  const cells = fitWeights(table, sites, weights, targets, 8, true);
+  const drawn: string[] = [];
+  for (let k = 1; k < cells.length; k++) {
+    const id = spec.ids[k];
+    const src = id ? source(id) : undefined;
+    const made = src ? blockOn(cells[k]!, spec.roofRadius[k]!, spec.forms[k] ?? src.form, p) : null;
+    if (!src || !made) continue;
+    drawn.push(src.id);
+    out.push({ id: src.id, region: tuft.region, tuft: tuft.id, label: src.label, plot: cells[k]!, lot: made.lot, poly: made.poly, base: cr.height, block: made.block, labelSize: src.labelSize });
+  }
+  const plaza = insetPoly(cells[0]!, p.gapBlock / 2);
+  const circle = plaza.length >= 3 ? incircle(plaza) : { c: cr.c, r: 0 };
+  return { plaza: { c: circle.c, r: circle.r, poly: plaza }, buildings: drawn, tableShare: spec.tableShare, minRing: spec.minRing, sub: { ids: spec.ids, sites, weights, roofRadius: spec.roofRadius, forms: spec.forms } };
 }
 
 /** Share of the region's area that each cell of its sub-diagram has in the layout. */
@@ -247,6 +384,9 @@ function subTufts(
   tuftsById: Map<string, CanopyLayout["tufts"][number]>,
   tableRadius: (j: number) => number,
   p: CanopyLayout["params"],
+  cityAt: (tuft: string) => CitySpec | null,
+  building: (id: string) => BuildingLayout | undefined,
+  buildings: FrameBuilding[],
 ): FrameTuft[] {
   const cells = sub.cells ?? powerCells(poly, sub.sites, sub.weights);
   sub.cells = cells;
@@ -259,7 +399,15 @@ function subTufts(
     // A cell too thin for the gap insets to a sliver (or a point): like an empty one, it has no crown in this frame.
     if (tp.length < 3 || incircle(tp).r < 1e-3) continue;
     const tr = tableRadius(s);
-    out.push({ id: src.id, region: r.id, label: src.label, poly: tp, crown: crown(tp, p.slope, tr, p), labelSize: src.labelSize, tableRadius: tr });
+    const spec = cityAt(src.id);
+    if (!spec) {
+      out.push({ id: src.id, region: r.id, label: src.label, poly: tp, crown: crown(tp, p.slope, tr, p), labelSize: src.labelSize, tableRadius: tr });
+      continue;
+    }
+    // A quarter with buildings keeps its wide table, and the city is rebuilt on it.
+    const cr = crown(tp, p.slope, tr, { minRing: spec.minRing, maxRing: p.maxRing, tableShare: spec.tableShare });
+    const city = cityOn({ id: src.id, region: r.id }, cr, spec, p, building, buildings);
+    out.push({ id: src.id, region: r.id, label: src.label, poly: tp, crown: cr, labelSize: src.labelSize, tableRadius: tr, ...(city ? { city } : {}) });
   }
   return out;
 }
@@ -268,16 +416,24 @@ function subTufts(
  * Weight-only treemap steps with fixed sites: cells move toward their target areas. Changes `W` in place.
  * Usually a few steps; a cell still far off (squeezed out by its neighbours mid-morph) gets up to three times as many.
  */
-function fitWeights(B: Polygon, S: Vec2[], W: number[], T: number[], iterations = 8): Polygon[] {
-  let cells = powerCells(B, S, W);
+function fitWeights(B: Polygon, S: Vec2[], W: number[], T: number[], iterations = 8, capped = false): Polygon[] {
   const R = W.map((w) => Math.sqrt(Math.max(w, 0)));
+  // A radius no larger than the distance to the nearest other site keeps the site inside its own cell.
+  const cap = S.map((s, i) => (capped ? S.reduce((m, o, j) => (j === i ? m : Math.min(m, Math.hypot(s[0] - o[0], s[1] - o[1]))), Infinity) : Infinity));
+  if (capped) {
+    for (let i = 0; i < S.length; i++) {
+      R[i] = Math.max(1e-6, Math.min(R[i]!, cap[i]!));
+      W[i] = R[i]! * R[i]!;
+    }
+  }
+  let cells = powerCells(B, S, W);
   for (let it = 0; it < iterations * 3; it++) {
     let worst = 0;
     for (let i = 0; i < S.length; i++) {
       const area = cells[i]!.length ? Math.abs(polyArea(cells[i]!)) : 0;
       worst = Math.max(worst, Math.abs(area - T[i]!) / T[i]!);
       const f = Math.min(1.2, Math.max(0.83, Math.sqrt(T[i]! / Math.max(area, T[i]! * 0.02))));
-      R[i] = Math.max(1e-6, R[i]! * f);
+      R[i] = Math.max(1e-6, Math.min(R[i]! * f, cap[i]!));
       W[i] = R[i]! * R[i]!;
     }
     if (worst < 0.01 || (it >= iterations && worst < 0.2)) break;
