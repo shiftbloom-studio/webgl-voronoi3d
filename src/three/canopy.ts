@@ -241,8 +241,12 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     room: number;
     need: number;
     caption?: HTMLSpanElement;
+    /** The title of a region that only the layout a morph comes from draws: it goes when the morph ends. */
+    leaving?: true;
   }
   let labels: Label[] = [];
+  /** Regions of the layout a running morph comes from that the new one does not draw. */
+  let leaving: CanopyLayout["regions"] = [];
 
   // ---------------------------------------------------------------- view
   const screen: Screen = { width: 1, height: 1, inset: opts.inset ?? { top: 0, right: 0, bottom: 0, left: 0 } };
@@ -368,7 +372,10 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     if (old) for (const m of Object.values(old.meshes)) m.removeFromParent();
     morph = null;
     const sticks = (l: CanopyLayout) => 2 * l.regions.length + l.tufts.length;
-    build(frameOf(from), Math.max(sticks(from), sticks(to)));
+    // Regions that fold away on the way are drawn next to the ones that take their place, each with its trunks
+    // and, while its heart holds it, its title.
+    leaving = from.regions.filter((r) => !to.regions.some((x) => x.id === r.id));
+    build(frameOf(from), sticks(from) + sticks(to));
     morph = { from, to, start: performance.now(), old };
     if (old && world) for (const m of Object.values(old.meshes)) world.add(m);
     if (leaves) for (const m of Object.values(leaves.meshes)) m.visible = false;
@@ -411,6 +418,9 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
 
   function endMorph() {
     if (!morph) return;
+    for (const l of labels) if (l.leaving) l.el.remove();
+    labels = labels.filter((l) => !l.leaving);
+    leaving = [];
     if (morph.old) disposeLeaves(morph.old);
     if (leaves) for (const m of Object.values(leaves.meshes)) m.visible = true;
     morph = null;
@@ -562,7 +572,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     labelLayer.textContent = "";
     labels = [];
     const base = "position:absolute;left:0;top:0;white-space:nowrap;text-align:center;will-change:transform;transition:opacity 240ms cubic-bezier(.22,1.1,.36,1)";
-    for (const r of layout.regions) {
+    for (const r of [...layout.regions, ...leaving]) {
       const el = document.createElement("div");
       el.style.cssText = `${base};color:${theme.ink}`;
       const b = document.createElement("b");
@@ -584,6 +594,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
         room: r.heart.r,
         need: 0,
         caption: span,
+        ...(layout.regions.includes(r) ? {} : { leaving: true as const }),
       });
     }
     for (const t of layout.tufts) {
@@ -658,7 +669,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
 
   function placeLabels(pr: Projection) {
     // Mid-morph, titles ride on the hearts of the frame on screen; names of topics and buildings wait for the new layout.
-    const hearts = shown ? new Map(shown.regions.map((r) => [r.id, r.heart])) : null;
+    const hearts = shown ? new Map(shown.regions.map((r) => [r.id, r.untitled ? null : r.heart])) : null;
     // Below the middle of the dial the titles move to the trunk bases on the ground, on a paper pill.
     const below = depth > 0.5;
     const taken: Rect[] = [];
