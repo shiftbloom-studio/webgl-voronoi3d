@@ -86,7 +86,7 @@ const ASPECT: Record<BuildingForm, [number, number]> = { house: [1.25, 1.7], row
 export function footprint(lot: Polygon, form: BuildingForm): BlockRect | null {
   const edges = polyEdges(lot);
   if (edges.length < 3) return null;
-  const long = edges.reduce((x, y) => (y.len > x.len + 1e-12 ? y : x));
+  const long = edges.reduce((x, y) => (y.len > x.len + 1e-12 ? y : x), edges[0]!);
   const t: Vec2 = [(long.b[0] - long.a[0]) / long.len, (long.b[1] - long.a[1]) / long.len];
   const n: Vec2 = [-t[1], t[0]];
   // Centres to try: the middle of the lot's corners, and two points over the middle of its longest side.
