@@ -3,9 +3,10 @@
 // The lens in a crowded grove: many regions, several of them with a long name and next to nothing inside.
 // Their titles take most of the bed, and a click on a region still has to open it.
 
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { type CanopyLayout, type NodeInput, type RegionInput, type Viewport, checkFrame, checkGuarantees, interpolateLayout, layoutCanopy, polyArea } from "../src/index.js";
-import { measure } from "./fixtures/grove.js";
+import { grove, measure } from "./fixtures/grove.js";
 
 /** Name and number of notes: six regions that hold the memory, and sixteen that are little more than a name. */
 const SCOPES: [string, number][] = [
@@ -66,6 +67,42 @@ const kinds = (v: { kind: string }[]) => v.reduce<Record<string, number>>((m, x)
 /** Every top-level region is drawn, or named inside the group region. */
 const reachable = (layout: CanopyLayout) => new Set([...layout.regions.map((r) => r.id), ...layout.regions.flatMap((r) => r.members ?? [])]);
 
+/**
+ * What a layout draws, as one short hash: every cell, heart, tuft, label zoom and leaf, numbers to 1e-6. The hashes
+ * in this file were written from the code as it was before a crowded lens folded anything, so a hash that changes
+ * means a layout changed that was meant to stay.
+ */
+function digest(layout: CanopyLayout): string {
+  const drawn = {
+    focus: layout.focus,
+    regions: layout.regions.map((r) => [r.id, r.cell, r.poly, r.heart.c, r.heart.r, r.members]),
+    tufts: layout.tufts.map((t) => [t.id, t.region, t.poly, t.labelZoom, t.leaves.map((l) => [l.node, l.p, l.y])]),
+    sites: layout.sites,
+    weights: layout.weights,
+    nodeRegion: layout.nodeRegion,
+  };
+  const json = JSON.stringify(drawn, (_, v) => (typeof v === "number" && Number.isFinite(v) ? Math.round(v * 1e6) / 1e6 : v));
+  return createHash("sha256").update(json).digest("hex").slice(0, 16);
+}
+
+/**
+ * Nodes that are not where the layout says: each one is a leaf on a tuft of a region that is drawn, and
+ * `nodeRegion` names that region, that tuft, or a topic of that region too small to get a tuft of its own.
+ */
+function misplaced(layout: CanopyLayout, data: { regions: RegionInput[]; nodes: NodeInput[] }): string[] {
+  const wrong: string[] = [];
+  const drawn = new Set(layout.regions.map((r) => r.id));
+  const parent = new Map(data.regions.map((r) => [r.id, r.parent ?? null]));
+  const on = new Map<string, { id: string; region: string }>();
+  for (const t of layout.tufts) for (const l of t.leaves) on.set(l.node, t);
+  for (const n of data.nodes) {
+    const at = layout.nodeRegion[n.id];
+    const tuft = on.get(n.id);
+    if (!at || !tuft || !drawn.has(tuft.region) || (at !== tuft.id && at !== tuft.region && parent.get(at) !== tuft.region)) wrong.push(`${n.id}: in ${at}, on ${tuft?.id}`);
+  }
+  return wrong;
+}
+
 describe("lens in a crowded grove", () => {
   const data = memory(SCOPES);
   const overview = layoutCanopy(data, DESKTOP, measure);
@@ -121,13 +158,46 @@ describe("lens in a crowded grove", () => {
     expect(kinds(checkGuarantees(onGroup, undefined, data.nodes.length))).toEqual({});
   });
 
-  it("on a phone nothing is left to fold: the region stays drawn, at the size it has", () => {
+  it("on a phone nothing is left to fold: the lens is the one it always was", () => {
     const phone: Viewport = { width: 390, height: 760 };
     const small = layoutCanopy(data, phone, measure);
     expect(small.regions.map((r) => r.id)).toEqual(["profile", "group:more"]);
     const lens = layoutCanopy(data, phone, measure, { focus: "profile", previous: small });
     expect(lens.regions.map((r) => r.id)).toEqual(["profile", "group:more"]);
-    expect(shareOf(lens, "profile")).toBeGreaterThan(shareOf(small, "profile") * 0.98);
+    // The little the lens can take here, it takes: its topic names get the room they ask for.
+    expect(shareOf(lens, "profile")).toBeGreaterThan(shareOf(small, "profile") * 1.04);
+    expect(digest(lens)).toBe(UNCHANGED["phone, lens on profile"]);
+    expect(digest(layoutCanopy(data, phone, measure, { focus: "group:more", previous: small }))).toBe(UNCHANGED["phone, lens on the group"]);
+    expect(kinds(checkGuarantees(lens, undefined, data.nodes.length))).toEqual({});
+  });
+});
+
+/** Written from the code before the fix, see `digest`. */
+const UNCHANGED: Record<string, string> = {
+  "phone, lens on profile": "5d57c5d24da1c1be",
+  "phone, lens on the group": "f93947a2dd9eb562",
+  "dead end after folding": "f80d54768ca1e8d8",
+};
+
+describe("lens with nothing left to fold", () => {
+  // Two regions that hold something and two that are mostly a name, on a phone: the overview draws three regions.
+  const data = memory([
+    ["garden", 60],
+    ["kitchen", 50],
+    ["a-very-long-name-for-a-shed", 2],
+    ["greenhouse-and-cold-frames", 3],
+  ]);
+  const phone: Viewport = { width: 390, height: 760 };
+  const overview = layoutCanopy(data, phone, measure);
+
+  it("folding does not open the lens either: the grove is drawn as before, every node where it was", () => {
+    expect(overview.regions.map((r) => r.id)).toEqual(["garden", "kitchen", "group:more"]);
+    const lens = layoutCanopy(data, phone, measure, { focus: "garden", previous: overview });
+    // The search folded kitchen away on the way and took that back.
+    expect(lens.regions.map((r) => r.id)).toEqual(["garden", "kitchen", "group:more"]);
+    expect(misplaced(lens, data)).toEqual([]);
+    expect(lens.nodeRegion).toEqual(overview.nodeRegion);
+    expect(digest(lens)).toBe(UNCHANGED["dead end after folding"]);
     expect(kinds(checkGuarantees(lens, undefined, data.nodes.length))).toEqual({});
   });
 });
