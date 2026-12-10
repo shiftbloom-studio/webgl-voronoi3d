@@ -22,7 +22,7 @@ export interface Theme {
   leaf: string;
   /** CSS font shorthand per label role, e.g. "600 14px 'General Sans', sans-serif". */
   fonts: Record<Exclude<LabelRole, "building">, string> & {
-    /** Names of buildings (regions on the third level). Default: the topic font, one step smaller. */
+    /** Names of buildings (regions on the third level). Default: the topic font you set; without one, the default topic font one step smaller. */
     building?: string;
   };
 }
@@ -81,7 +81,10 @@ export const DEFAULT_STRINGS: Strings = {
 };
 
 export function resolveTheme(t?: Partial<Theme>): Theme {
-  return { ...DEFAULT_THEME, ...t, fonts: { ...DEFAULT_THEME.fonts, ...t?.fonts } };
+  const fonts = { ...DEFAULT_THEME.fonts, ...t?.fonts };
+  // Building names follow a topic font the caller set, so the two never come from different families.
+  if (!t?.fonts?.building && t?.fonts?.topic) fonts.building = t.fonts.topic;
+  return { ...DEFAULT_THEME, ...t, fonts };
 }
 
 /** Text sizes from canvas measureText with the theme fonts, cached per role and string. Letter spacing is approximated. */
