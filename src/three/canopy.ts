@@ -856,6 +856,18 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     });
   }
 
+  const usualSizes = new WeakMap<object, number>();
+  /** The median leaf size (half length) of a set of leaves. */
+  function usualLeaf(set: { refs: Map<string, LeafRef> }): number {
+    let size = usualSizes.get(set);
+    if (size === undefined) {
+      const all = [...set.refs.values()].map((ref) => ref.leaf.a).sort((x, y) => x - y);
+      size = all[Math.floor(all.length / 2)] ?? 0;
+      usualSizes.set(set, size);
+    }
+    return size;
+  }
+
   function paintLeaves() {
     // During a morph the old leaves shrink to nothing first, then the new ones regrow at their slots.
     const elapsed = morph ? performance.now() - morph.start : Infinity;
@@ -867,14 +879,18 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     const c = new THREE.Color();
     const m = new THREE.Matrix4();
     const size = new THREE.Matrix4();
+    // A search hit is a mark to find. On a crowded building (the narrow tiers of a tower) leaves are small, so a
+    // hit there is drawn as large as a usual leaf of this canopy, at most three times its own size.
+    const usual = hl ? usualLeaf(set) : 0;
     for (const ref of set.refs.values()) {
       const mesh = set.meshes[ref.mesh]!;
       const lit = (!hl || hl.has(ref.node.id)) && (!near || near.has(ref.node.id)) && (!lensNodes || lensNodes.has(ref.node.id)) && ref.node.state !== "muted";
       c.copy(ref.color);
       if (!lit) c.lerp(ref.tone, DIM);
       mesh.setColorAt(ref.index, c);
+      const hit = hl && lit && ref.leaf.a > 0 && ref.leaf.a < usual ? Math.min(3, usual / ref.leaf.a) : 1;
       // Scaled about the leaf centre (the origin of its own frame); a hovered leaf grows 1.3x.
-      const k = grown(ref.node) ? scaleOf(ref) * (hover?.type === "node" && hover.id === ref.node.id ? 1.3 : 1) : 0;
+      const k = grown(ref.node) ? scaleOf(ref) * hit * (hover?.type === "node" && hover.id === ref.node.id ? 1.3 : 1) : 0;
       if (k === 1) mesh.setMatrixAt(ref.index, ref.base);
       else mesh.setMatrixAt(ref.index, m.multiplyMatrices(ref.base, size.makeScale(k, k, k)));
     }
