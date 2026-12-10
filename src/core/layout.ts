@@ -140,7 +140,7 @@ export function layoutCanopy(input: { regions: RegionInput[]; nodes: NodeInput[]
   };
 
   const previousSites = options.previous?.sites ?? {};
-  const solveTop = (top: Top[], fit: number, focusShare: number) => {
+  const solveTop = (top: Top[], fit: number, focusShare: number, folding = false) => {
     const sizes = top.map(titleSize);
     const discs = sizes.map((s) => labelDisc(s.width, s.height, viewport, 1, p) * 1.06);
     const floors = discs.map((d) => Math.PI * d * d * 3.4);
@@ -156,6 +156,9 @@ export function layoutCanopy(input: { regions: RegionInput[]; nodes: NodeInput[]
       const want = Math.max(targets[fi]!, focusShare * bedArea);
       const others = top.reduce((s, t, i) => s + (i === fi ? 0 : share(t) * boost[i]!), 0);
       const left = Math.max(0, bedArea - want - floors.reduce((s, f, i) => s + (i === fi ? 0 : f), 0));
+      // While regions fold to make room for the lens: as long as the lens and the floors of the others are more
+      // than the bed, the next fold is tried at once.
+      if (folding && !left) return null;
       targets = top.map((t, i) => (i === fi ? want : floors[i]! + (left * share(t) * boost[i]!) / Math.max(others, 1)));
     }
 
@@ -232,11 +235,18 @@ export function layoutCanopy(input: { regions: RegionInput[]; nodes: NodeInput[]
     const lensTop = top.find((t) => t.input.id === options.focus);
     const content = lensTop ? Math.min(1, Math.max(0.5, Math.sqrt(count(lensTop) / LENS_FULL))) : 1;
     const shares = lensTop ? [1, 0.75, 0.5, -1].map((f) => f * p.focusShare * content) : [-1];
+    // One set of regions is solved once per share: the search below can ask for the same one again.
+    const solved = new Map<number, ReturnType<typeof buildRegions>>();
     const attempt = (share: number) => {
+      if (solved.has(share)) return solved.get(share)!;
+      solved.set(share, null);
       for (const fit of [1.9, 1.45]) {
-        const result = solveTop(top, fit, Math.max(0, share));
+        const result = solveTop(top, fit, Math.max(0, share), Boolean(plain));
         const b = result && buildRegions(top, result, false, share >= 0);
-        if (b) return b;
+        if (b) {
+          solved.set(share, b);
+          return b;
+        }
       }
       return null;
     };
@@ -248,7 +258,8 @@ export function layoutCanopy(input: { regions: RegionInput[]; nodes: NodeInput[]
     const ladder = [...(plain ? [] : shares.map((s) => [s, false] as const)), ...(judged ? shares.filter((s) => s > 0).map((s) => [s, true] as const) : [])];
     const tried = new Set<number>();
     for (const [share, raise] of ladder) {
-      if (raise && !from) continue;
+      // A share that was drawn and did not open the region: the smaller ones below it will not either.
+      if (raise ? !from : plain) continue;
       const ask = raise ? Math.max(share, least()) : share;
       if (tried.has(ask)) continue;
       tried.add(ask);
