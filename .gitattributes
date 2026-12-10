@@ -1,0 +1,2 @@
+# One line ending in the repository and in every checkout, so a test run on Windows leaves the tree clean.
+* text=auto eol=lf
