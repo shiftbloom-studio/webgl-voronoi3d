@@ -86,19 +86,21 @@ function digest(layout: CanopyLayout): string {
 }
 
 /**
- * Nodes that are not where the layout says: each one is a leaf on a tuft of a region that is drawn, and
- * `nodeRegion` names that region, that tuft, or a topic of that region too small to get a tuft of its own.
+ * Nodes that are not where the layout says: each one is a leaf on a tuft or a building of a region that is drawn,
+ * and `nodeRegion` names that region, that tuft, that building, or a topic of that region too small to get a tuft
+ * of its own.
  */
 function misplaced(layout: CanopyLayout, data: { regions: RegionInput[]; nodes: NodeInput[] }): string[] {
   const wrong: string[] = [];
   const drawn = new Set(layout.regions.map((r) => r.id));
   const parent = new Map(data.regions.map((r) => [r.id, r.parent ?? null]));
-  const on = new Map<string, { id: string; region: string }>();
+  const on = new Map<string, { id: string; region: string; tuft?: string }>();
   for (const t of layout.tufts) for (const l of t.leaves) on.set(l.node, t);
+  for (const b of layout.buildings) for (const l of b.leaves) on.set(l.node, b);
   for (const n of data.nodes) {
     const at = layout.nodeRegion[n.id];
     const tuft = on.get(n.id);
-    if (!at || !tuft || !drawn.has(tuft.region) || (at !== tuft.id && at !== tuft.region && parent.get(at) !== tuft.region)) wrong.push(`${n.id}: in ${at}, on ${tuft?.id}`);
+    if (!at || !tuft || !drawn.has(tuft.region) || (at !== tuft.id && at !== tuft.tuft && at !== tuft.region && parent.get(at) !== tuft.region)) wrong.push(`${n.id}: in ${at}, on ${tuft?.id}`);
   }
   return wrong;
 }
@@ -288,5 +290,101 @@ describe("a lens that opens without folding folds nothing", () => {
     expect(lens.regions.length).toBe(overview.regions.length);
     expect(shareOf(lens, "library")).toBeGreaterThan(shareOf(overview, "library") * OPENS);
     expect(digest(lens)).toBe(UNCHANGED["wide desktop, lens on library"]);
+  });
+});
+
+describe("lens in a crowded grove with buildings", () => {
+  // The same memory with a city on two of its large regions: three buildings on each of their first two topics,
+  // and half of what those topics hold moves onto them.
+  const BUILT = ["shiftbloom", "rhizome"];
+  const plain = memory(SCOPES);
+  const blocks: RegionInput[] = BUILT.flatMap((name) => [0, 1].flatMap((t) => ["drafts", "plans", "logs"].map((b) => ({ id: `${name}/${t}/${b}`, parent: `${name}/${t}`, label: b }))));
+  const at = new Map<string, number>();
+  const data = {
+    regions: [...plain.regions, ...blocks],
+    nodes: plain.nodes.map((n) => {
+      const mine = blocks.filter((b) => b.parent === n.region);
+      const k = at.get(n.region) ?? 0;
+      at.set(n.region, k + 1);
+      return mine.length && k % 2 ? { ...n, region: mine[((k - 1) / 2) % mine.length]!.id } : n;
+    }),
+  };
+  const overview = layoutCanopy(data, DESKTOP, measure);
+  const drawn = overview.regions.filter((r) => !r.members).map((r) => r.id);
+  /** Buildings stand on a quarter that is drawn, in a region that is drawn; a folded region has none. */
+  const homeless = (layout: CanopyLayout) => {
+    const tufts = new Map(layout.tufts.map((t) => [t.id, t.region]));
+    const folded = new Set(layout.regions.flatMap((r) => r.members ?? []));
+    return layout.buildings.filter((b) => tufts.get(b.tuft) !== b.region || !layout.regions.some((r) => r.id === b.region && !r.members) || folded.has(b.region)).map((b) => b.id);
+  };
+
+  it("the overview builds on both regions", () => {
+    for (const name of BUILT) expect(overview.buildings.filter((b) => b.region === name).length).toBeGreaterThan(0);
+    expect(homeless(overview)).toEqual([]);
+    expect(misplaced(overview, data)).toEqual([]);
+    expect(kinds(checkGuarantees(overview, undefined, data.nodes.length))).toEqual({});
+  });
+
+  it("every region opens, and every node stays on something that is drawn", () => {
+    const closed: string[] = [];
+    for (const id of drawn) {
+      const lens = layoutCanopy(data, DESKTOP, measure, { focus: id, previous: overview });
+      const before = shareOf(overview, id);
+      const after = shareOf(lens, id);
+      if (!(after >= before * OPENS)) closed.push(`${id}: ${(before * 100).toFixed(1)} % -> ${(after * 100).toFixed(1)} %`);
+      expect(homeless(lens), `buildings with the lens on ${id}`).toEqual([]);
+      expect(misplaced(lens, data), `nodes with the lens on ${id}`).toEqual([]);
+    }
+    expect(closed).toEqual([]);
+  }, 240_000);
+
+  for (const id of BUILT) {
+    it(`the lens on ${id} keeps every guarantee and its buildings`, () => {
+      const lens = layoutCanopy(data, DESKTOP, measure, { focus: id, previous: overview });
+      expect(lens.buildings.filter((b) => b.region === id).length).toBeGreaterThan(0);
+      expect(kinds(checkGuarantees(lens, undefined, data.nodes.length))).toEqual({});
+    });
+  }
+
+  it("a region folded with its buildings has none drawn, and its nodes sit on the one tuft it keeps", () => {
+    const phone: Viewport = { width: 390, height: 760 };
+    const small = layoutCanopy(data, phone, measure);
+    const group = small.regions.find((r) => r.members)!;
+    for (const name of BUILT) expect(group.members).toContain(name);
+    expect(small.buildings).toEqual([]);
+    const lens = layoutCanopy(data, phone, measure, { focus: "profile", previous: small });
+    const onGroup = layoutCanopy(data, phone, measure, { focus: group.id, previous: small });
+    for (const layout of [small, lens, onGroup]) {
+      expect(layout.buildings).toEqual([]);
+      expect(misplaced(layout, data)).toEqual([]);
+      for (const n of data.nodes.filter((x) => x.region.startsWith("shiftbloom/"))) expect(layout.nodeRegion[n.id]).toBe("shiftbloom");
+      expect(kinds(checkGuarantees(layout, undefined, data.nodes.length))).toEqual({});
+    }
+  });
+
+  it("the dead end after a fold gives the buildings back with the regions", () => {
+    // Two regions with a city and two that are mostly a name, on a small screen. The lens on the group folds a
+    // region with buildings into it, does not open either, and what is drawn is the grove as it was.
+    const built = memory([
+      ["garden", 60],
+      ["kitchen", 50],
+      ["a-very-long-name-for-a-shed", 2],
+      ["greenhouse-and-cold-frames", 3],
+    ]);
+    const sheds: RegionInput[] = ["garden", "kitchen"].flatMap((name) => ["beds", "tools"].map((b) => ({ id: `${name}/0/${b}`, parent: `${name}/0`, label: b })));
+    let k = 0;
+    const city = { regions: [...built.regions, ...sheds], nodes: built.nodes.map((n) => (n.region.endsWith("/0") && k++ % 2 ? { ...n, region: `${n.region}/${k % 4 < 2 ? "beds" : "tools"}` } : n)) };
+    const narrow: Viewport = { width: 560, height: 700 };
+    const small = layoutCanopy(city, narrow, measure);
+    expect(small.regions.map((r) => r.id)).toEqual(["garden", "kitchen", "group:more"]);
+    expect(small.buildings.length).toBe(4);
+    const lens = layoutCanopy(city, narrow, measure, { focus: "group:more", previous: small });
+    expect(lens.regions.map((r) => r.id)).toEqual(small.regions.map((r) => r.id));
+    expect(shareOf(lens, "group:more")).toBeLessThan(shareOf(small, "group:more") * 1.1);
+    expect(lens.buildings.map((b) => b.id).sort()).toEqual(small.buildings.map((b) => b.id).sort());
+    expect(lens.nodeRegion).toEqual(small.nodeRegion);
+    expect(homeless(lens)).toEqual([]);
+    expect(misplaced(lens, city)).toEqual([]);
+    expect(kinds(checkGuarantees(lens, undefined, city.nodes.length))).toEqual({});
   });
 });
