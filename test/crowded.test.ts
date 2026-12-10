@@ -232,3 +232,26 @@ describe("lens in a small grove", () => {
     expect(kinds(checkGuarantees(lens, undefined, data.nodes.length))).toEqual({});
   });
 });
+
+describe("a group that only the lens made", () => {
+  const data = grove(7);
+  const viewport: Viewport = { width: 760, height: 900 };
+  const overview = layoutCanopy(data, viewport, measure);
+  const lens = layoutCanopy(data, viewport, measure, { focus: "studio", previous: overview });
+
+  it("the lens on studio folds the two smallest regions", () => {
+    expect(overview.regions.some((r) => r.members)).toBe(false);
+    expect(lens.regions.find((r) => r.members)?.members).toEqual(["inbox", "kitchen"]);
+    expect(shareOf(lens, "studio")).toBeGreaterThan(shareOf(overview, "studio") * OPENS);
+    expect(misplaced(lens, data)).toEqual([]);
+  });
+
+  it("a focus on that group gives the grove without it, every region drawn again", () => {
+    // Without the lens on studio nothing is folded, so there is no group to open. The renderer sees that the
+    // focus is not among the regions and leaves the lens.
+    const onGroup = layoutCanopy(data, viewport, measure, { focus: "group:more", previous: lens });
+    expect(onGroup.regions.map((r) => r.id).sort()).toEqual(overview.regions.map((r) => r.id).sort());
+    expect(misplaced(onGroup, data)).toEqual([]);
+    expect(kinds(checkGuarantees(onGroup, undefined, data.nodes.length))).toEqual({});
+  });
+});
