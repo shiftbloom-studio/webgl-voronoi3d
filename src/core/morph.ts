@@ -39,6 +39,7 @@ export interface FrameBuilding {
   tuft: string;
   label: string;
   plot: Polygon;
+  lot: Polygon;
   poly: Polygon;
   base: number;
   block: Block;
@@ -65,7 +66,7 @@ export function frameOf(layout: CanopyLayout, k = 0): CanopyFrame {
     // A region squeezed to nothing in a layout between two others (layoutAt) has no polygon and is not drawn.
     regions: layout.regions.filter((r) => r.poly.length >= 3).map((r) => ({ id: r.id, label: r.label, caption: r.caption, poly: r.poly, tone: r.tone, titleSize: r.titleSize, heart: r.heart, tufts: r.tufts })),
     tufts: layout.tufts.map((t) => ({ id: t.id, region: t.region, label: t.label, poly: t.poly, crown: t.crown, labelSize: t.labelSize, tableRadius: t.tableRadius, ...(t.city ? { city: t.city } : {}) })),
-    buildings: layout.buildings.map((b) => ({ id: b.id, region: b.region, tuft: b.tuft, label: b.label, plot: b.plot, poly: b.poly, base: b.base, block: b.block, labelSize: b.labelSize })),
+    buildings: layout.buildings.map((b) => ({ id: b.id, region: b.region, tuft: b.tuft, label: b.label, plot: b.plot, lot: b.lot, poly: b.poly, base: b.base, block: b.block, labelSize: b.labelSize })),
   };
 }
 
@@ -201,7 +202,7 @@ function blend(a: CanopyLayout, b: CanopyLayout, k: number): { frame: CanopyFram
   const nearBuilding = t < 0.5 ? buildingA : buildingB;
   const midBuildings = buildings.map((fb): BuildingLayout => {
     const src = nearBuilding.get(fb.id) ?? buildingB.get(fb.id) ?? buildingA.get(fb.id)!;
-    return { ...src, tuft: fb.tuft, region: fb.region, plot: fb.plot, poly: fb.poly, base: fb.base, block: fb.block };
+    return { ...src, tuft: fb.tuft, region: fb.region, plot: fb.plot, lot: fb.lot, poly: fb.poly, base: fb.base, block: fb.block };
   });
   const layout: CanopyLayout = {
     ...b,
@@ -288,7 +289,7 @@ function cityOn(tuft: { id: string; region: string }, cr: Crown, spec: CitySpec,
     const made = src ? blockOn(cells[k]!, spec.roofRadius[k]!, spec.forms[k] ?? src.form, p) : null;
     if (!src || !made) continue;
     drawn.push(src.id);
-    out.push({ id: src.id, region: tuft.region, tuft: tuft.id, label: src.label, plot: cells[k]!, poly: made.poly, base: cr.height, block: made.block, labelSize: src.labelSize });
+    out.push({ id: src.id, region: tuft.region, tuft: tuft.id, label: src.label, plot: cells[k]!, lot: made.lot, poly: made.poly, base: cr.height, block: made.block, labelSize: src.labelSize });
   }
   const plaza = insetPoly(cells[0]!, p.gapBlock / 2);
   const circle = plaza.length >= 3 ? incircle(plaza) : { c: cr.c, r: 0 };

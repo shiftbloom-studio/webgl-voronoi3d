@@ -18,9 +18,14 @@ export interface Facet extends Edge {
   base?: number;
   /** Blocks only: how far the face reaches in from its outer side. */
   width?: number;
-  /** Blocks only: which body of the block the face belongs to, and which of its rings, counted from the rim. */
+  /** Blocks only: which body of the block the face belongs to, and which of its layers, counted from the rim. */
   part?: number;
   ring?: number;
+  /** Blocks only: what the face is (the renderer picks its tone by it) and which tier or house it belongs to. */
+  look?: "wall" | "roof" | "terrace" | "glass" | "crown";
+  tier?: number;
+  /** Blocks only: the face carries no leaves (the room for a name, a skylight, a parapet). */
+  bare?: boolean;
 }
 
 export interface Crown {

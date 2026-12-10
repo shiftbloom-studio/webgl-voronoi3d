@@ -4,7 +4,7 @@
 // Deterministic: the same input gives the same layout; ties are broken by id.
 
 import { DEG, fitZoom, guaranteeHolds, labelDisc } from "./camera.js";
-import { BUILDING_FORMS, type BlockSlot, blockHeight, fitBlock, formFor } from "./block.js";
+import { BUILDING_FORMS, type BlockSlot, facetHeight, fitBlock, formFor } from "./block.js";
 import { CITY_RING, blockOn } from "./city.js";
 import { crown, crownHeight, fitPitch } from "./crown.js";
 import { type Polygon, type Treemap, type Vec2, incircle, insetPoly, polyArea, reach, regularPolygon, solveTreemap, spiralSites } from "./geometry.js";
@@ -27,6 +27,7 @@ export const DEFAULT_PARAMS: Params = {
   gapBlock: 0.5,
   blockHeight: 6,
   buildingZoom: 6,
+  plazaShare: 0.45,
 };
 
 /** Full parameters; throws when slope + maxTilt would let one crown cover another. */
@@ -51,6 +52,31 @@ const LENS_FULL = 80;
 const CITY_NODE = 1.7;
 const CITY_PLOT = 3;
 
+/**
+ * A name on one line or on two, whichever needs the smaller disc at the steepest view. Names share a table
+ * with buildings on the city level, and a long name on one line would take the table for itself.
+ */
+export function wrapName(text: string, role: "topic" | "building", measure: Measure, maxTilt: number): { lines: string[]; size: { width: number; height: number } } {
+  const one = measure(text, role);
+  const disc = (s: { width: number; height: number }) => Math.hypot(s.width / 2, s.height / (2 * Math.cos(maxTilt)));
+  let best = { lines: [text], size: one };
+  let need = disc(one) * 0.88;
+  for (let i = text.indexOf(" "); i > 0; i = text.indexOf(" ", i + 1)) {
+    const a = text.slice(0, i).trim();
+    const b = text.slice(i + 1).trim();
+    if (!a || !b) continue;
+    const ma = measure(a, role);
+    const mb = measure(b, role);
+    const size = { width: Math.max(ma.width, mb.width), height: ma.height + mb.height };
+    // Two lines only when that saves at least an eighth of the radius.
+    if (disc(size) < need) [best, need] = [{ lines: [a, b], size }, disc(size)];
+  }
+  return best;
+}
+
+/** Outside the lens, the name of a quarter with buildings is sized for this much more zoom than a topic name. */
+const PLAZA_ZOOM = 1.25;
+
 /** How far the lens camera moves in on a region at least (x overview): until the region and the ground under it fill the safe rectangle. */
 export function lensFit(p: Pick<Params, "bedRadius" | "trunk">, poly: Polygon, c: Vec2): number {
   const extent = Math.max(...poly.map((q) => Math.hypot(q[0] - c[0], q[1] - c[1])));
@@ -58,6 +84,11 @@ export function lensFit(p: Pick<Params, "bedRadius" | "trunk">, poly: Polygon, c
 }
 /** The lens camera never moves in further than this on its own. */
 export const LENS_ZOOM = 2.4;
+/**
+ * How far past `lensFit` the lens camera goes so that the last topic name shows: a little on a region of plain
+ * topics, more on one whose quarters carry buildings, where every bit of zoom leaves the buildings more table.
+ */
+export const LENS_REACH = { topics: 1.12, city: 1.3 } as const;
 
 const byId = (a: { id: string }, b: { id: string }) => Number(a.id > b.id) - Number(a.id < b.id);
 
@@ -345,10 +376,12 @@ export function layoutCanopy(input: { regions: RegionInput[]; nodes: NodeInput[]
           heartTarget = Math.max(heartTarget, Math.min(Math.PI * disc * disc * 1.3, Math.abs(polyArea(poly)) / 3));
         }
       }
-      // The lens camera moves in on the region, so a name on a plaza has that much more room than at the overview zoom.
-      const plazaZoom = focused ? Math.min(LENS_ZOOM, Math.max(1, lensFit(p, poly, circle.c))) * 0.98 : 1;
+      // In the lens the camera moves in on the region (a little further when names need it), so a name on a plaza
+      // has that much more room than at the overview zoom.
+      const plazaZoom = focused ? Math.max(1, Math.min(LENS_ZOOM, lensFit(p, poly, circle.c) * LENS_REACH.city * 0.98)) : PLAZA_ZOOM;
       const childCounts = children.map((c) => (local.get(c.id)?.length ?? 0) + 2 + city(c.id).reduce((s, b) => s + CITY_NODE * (local.get(b.id)?.length ?? 0) + CITY_PLOT, 0));
-      const labelSizes = children.map((c) => (c.label ? measure(c.label, "topic") : null));
+      const names = children.map((c) => (c.label && city(c.id).length ? wrapName(c.label, "topic", measure, p.maxTilt) : null));
+      const labelSizes = children.map((c, k) => (names[k] ? names[k]!.size : c.label ? measure(c.label, "topic") : null));
       const tableNeed = labelSizes.map((m) => (m ? labelDisc(m.width, m.height, viewport, promised, p) * 1.05 : 0));
       const boost = children.map(() => 1);
       const ringStart = children.map((_, k): Vec2 => {
@@ -375,8 +408,11 @@ export function layoutCanopy(input: { regions: RegionInput[]; nodes: NodeInput[]
         // A heart far short (its tufts are pushing for long topic names in the lens) grows with its deficit,
         // and the title comes first: tables only grow in rounds where the heart already holds its title.
         if (tight) heartTarget *= heartHave > 0 ? Math.min(2, Math.max(1.1, (heartNeed / heartHave) ** 2 * 1.06)) : 2;
-        if (focused && !tight) {
-          // In the lens every topic name is promised right away, so every table has to hold its disc.
+        // In the lens every topic name is promised right away, so every table has to hold its disc. Tables with
+        // buildings grow while the region has room to give. Past that their names wait for the zoom: tables that
+        // kept pushing took the heart's room, the title no longer fit, and the region lost its lens altogether.
+        const roomy = !hasCity || heartTarget + tables.reduce((s, x) => s + x, 0) < 0.7 * area;
+        if (focused && !tight && roomy) {
           children.forEach((c, k) => {
             if (!c.label) return;
             const tp = insetPoly(sub!.cells[k + 1]!, p.gapTuft / 2);
@@ -408,7 +444,7 @@ export function layoutCanopy(input: { regions: RegionInput[]; nodes: NodeInput[]
           promised,
           local.get(c.id) ?? [],
           blocks.map((b) => ({ input: b, nodes: local.get(b.id) ?? [] })),
-          { p, viewport, measure, focused, plazaZoom },
+          { p, viewport, measure, focused, plazaZoom, lines: names[k]?.lines ?? [c.label] },
         );
         buildings.push(...q.buildings);
         moved.push(...q.moved);
@@ -525,7 +561,7 @@ function makeQuarter(
   promised: number,
   own: NodeInput[],
   blocks: { input: RegionInput; nodes: NodeInput[] }[],
-  { p, viewport, measure, focused, plazaZoom }: { p: Params; viewport: Viewport; measure: Measure; focused: boolean; plazaZoom: number },
+  { p, viewport, measure, focused, plazaZoom, lines }: { p: Params; viewport: Viewport; measure: Measure; focused: boolean; plazaZoom: number; lines: string[] },
 ): { tuft: PendingTuft; buildings: PendingBuilding[]; moved: [string, string][] } {
   // What the plaza has to hold: the name's disc at the zoom the name is promised for (in the lens, the lens camera's).
   const plazaNeed = tableRadius / plazaZoom;
@@ -540,13 +576,15 @@ function makeQuarter(
 
   // Building names are sized for a closer zoom than topic names, in the lens as much closer as outside it.
   const roofZoom = focused ? Math.max(1, p.buildingZoom / p.focusZoom) : p.buildingZoom;
-  const sizes = blocks.map((b) => (b.input.label ? measure(b.input.label, "building") : null));
+  const wrapped = blocks.map((b) => (b.input.label ? wrapName(b.input.label, "building", measure, p.maxTilt) : null));
+  const sizes = wrapped.map((w) => (w ? w.size : null));
   const roofNeed = sizes.map((m) => (m ? labelDisc(m.width, m.height, viewport, roofZoom, p) * 1.05 : 0));
   let roofs = roofNeed.map((n) => Math.PI * n * n * 1.2);
-  // The plaza takes at most a third of the table, and in the lens, where every quarter name is promised, half of
-  // it. A name too long for that waits for the zoom, as names do everywhere else.
-  const plazaMax = (focused ? 0.5 : 0.35) * tableArea;
-  let plazaTarget = Math.min(plazaMax, Math.PI * plazaNeed * plazaNeed * 1.3 + 1e-6);
+  // The buildings are what the table is for: the plaza takes the room its name needs and no more, at most a
+  // quarter of the table, or `plazaShare` in the lens, where the name is promised as soon as the lens has opened.
+  // A name too long for that waits for the zoom, as names do everywhere else.
+  const plazaMax = (focused ? p.plazaShare : 0.25) * tableArea;
+  let plazaTarget = Math.min(plazaMax, Math.PI * plazaNeed * plazaNeed * 1.15 + 1e-6);
   // With four buildings or more the plaza is the square in the middle. With fewer it takes a place in the ring
   // like a building: a cell pinned to the middle of two or three others cannot get smaller than its share.
   const central = blocks.length >= 4;
@@ -599,6 +637,7 @@ function makeQuarter(
       tuft: id,
       label: b.input.label,
       plot,
+      lot: made.lot,
       poly: made.poly,
       base: cr.height,
       form: made.block.form,
@@ -606,6 +645,7 @@ function makeQuarter(
       labelZoom: b.input.label && made.block.roofRadius > 0 ? (roofNeed[k]! * roofZoom) / made.block.roofRadius : Infinity,
       labelSize: sizes[k]!,
       roofRadius: roofNeed[k]!,
+      ...(wrapped[k] && wrapped[k]!.lines.length > 1 ? { labelLines: wrapped[k]!.lines } : {}),
       leaves: [],
       nodes,
       pitch: fit.pitch,
@@ -626,6 +666,7 @@ function makeQuarter(
     labelSize,
     tableRadius,
     leaves: [],
+    ...(lines.length > 1 ? { labelLines: lines } : {}),
     city: {
       plaza: { c: plazaCircle.c, r: plazaCircle.r, poly: plaza },
       buildings: buildings.map((b) => b.id),
@@ -660,7 +701,7 @@ function placeLeaves(tufts: TuftLayout[], buildings: BuildingLayout[], p: Params
     b.leaves = b.nodes
       .map((n, k): LeafLayout | null => {
         const s = b.slots[k];
-        return s ? { node: n.id, tuft: b.tuft, p: s.p, y: b.base + blockHeight(b.block, s.p), facet: s.facet, a: own * p.leafAspect * p.leafFill, b: own * p.leafFill, building: b.id } : null;
+        return s ? { node: n.id, tuft: b.tuft, p: s.p, y: b.base + facetHeight(b.block.facets[s.facet]!, s.p), facet: s.facet, a: own * p.leafAspect * p.leafFill, b: own * p.leafFill, building: b.id } : null;
       })
       .filter((l): l is LeafLayout => l !== null);
     delete (b as Partial<PendingBuilding>).nodes;

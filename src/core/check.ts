@@ -108,6 +108,7 @@ interface TuftLike extends CellLike {
 interface BlockLike extends CellLike {
   tuft: string;
   plot: Polygon;
+  lot: Polygon;
   base: number;
   block: Block;
 }
@@ -126,19 +127,19 @@ function cityChecks(tufts: readonly TuftLike[], buildings: readonly BlockLike[],
     const t = tuftById.get(id);
     for (const b of list) {
       const onTable = t && Math.abs(b.base - t.crown.height) < 1e-9 && b.plot.every((q) => contains(t.crown.table, q, 1e-6));
-      if (!onTable || b.poly.some((q) => !contains(b.plot, q, 1e-6))) out.push({ kind: "plotEscapes", id: b.id });
+      if (!onTable || b.lot.some((q) => !contains(b.plot, q, 1e-6)) || b.poly.some((q) => !contains(b.lot, q, 1e-6))) out.push({ kind: "plotEscapes", id: b.id });
       const bl = b.block;
       // Each face is a plane and the distance to the rim of a convex footprint is concave, so a face that is
       // low enough at its corners is low enough everywhere: no point is higher than the slope allows.
       const steep =
-        bl.facets.some((f) => f.slope > tan + 1e-9 || f.poly.some((q) => facetHeight(f, q) > tan * Math.max(0, insetOf(b.poly, q)) + 1e-7)) ||
-        bl.parts.some((pt) => pt.cap.some((q) => pt.top > tan * Math.max(0, insetOf(b.poly, q)) + 1e-7));
+        bl.facets.some((f) => Math.abs(f.slope) > tan + 1e-9 || f.poly.some((q) => facetHeight(f, q) > tan * Math.max(0, insetOf(b.poly, q)) + 1e-7)) ||
+        bl.caps.some((cap) => cap.poly.some((q) => cap.h > tan * Math.max(0, insetOf(b.poly, q)) + 1e-7));
       if (steep) out.push({ kind: "blockTooSteep", id: b.id });
     }
     for (let i = 0; i < list.length; i++) {
-      for (let j = i + 1; j < list.length; j++) if (intersectionArea(list[i]!.poly, list[j]!.poly) > 1e-7) out.push({ kind: "blockOverlap", id: `${list[i]!.id}|${list[j]!.id}` });
+      for (let j = i + 1; j < list.length; j++) if (intersectionArea(list[i]!.lot, list[j]!.lot) > 1e-7) out.push({ kind: "blockOverlap", id: `${list[i]!.id}|${list[j]!.id}` });
       const plaza = t?.city?.plaza.poly;
-      if (plaza && plaza.length >= 3 && intersectionArea(list[i]!.poly, plaza) > 1e-7) out.push({ kind: "blockOverlap", id: `${list[i]!.id}|${id}` });
+      if (plaza && plaza.length >= 3 && intersectionArea(list[i]!.lot, plaza) > 1e-7) out.push({ kind: "blockOverlap", id: `${list[i]!.id}|${id}` });
     }
   }
 }
@@ -149,8 +150,14 @@ function blockChecks(buildings: readonly BlockLike[], basis: Basis, view: CheckV
     const bl = b.block;
     let escaped = false;
     for (const v of bl.roof) if (!contains(b.poly, dropToPlane(basis, v[0], bl.roofHeight, v[1]), 1e-6)) escaped = true;
-    // The highest points of every body: its flat top, or its ridge.
-    for (const pt of bl.parts) for (const v of pt.cap) if (!contains(b.poly, dropToPlane(basis, v[0], pt.top, v[1]), 1e-6)) escaped = true;
+    // The flat tops, and the upper end of every face (a ridge, the edge of a terrace).
+    for (const cap of bl.caps) for (const v of cap.poly) if (!contains(b.poly, dropToPlane(basis, v[0], cap.h, v[1]), 1e-6)) escaped = true;
+    for (const f of bl.facets) {
+      if (escaped) break;
+      let hi = f.poly[0]!;
+      for (const q of f.poly) if (facetHeight(f, q) > facetHeight(f, hi)) hi = q;
+      if (!contains(b.poly, dropToPlane(basis, hi[0], facetHeight(f, hi), hi[1]), 1e-6)) escaped = true;
+    }
     for (let k = 0; k < 12 && !escaped; k++) {
       const a = (k / 12) * Math.PI * 2;
       const rr = bl.r * (0.1 + (0.85 * ((k * 7) % 10)) / 10);

@@ -93,6 +93,11 @@ export interface Params {
   blockHeight: number;
   /** Zoom (x overview) for which the roofs of buildings are sized to hold their names outside the lens. */
   buildingZoom: number;
+  /**
+   * In the lens, the most of a quarter's table that the plaza may take so that the quarter's name shows as soon
+   * as the lens has opened. A name that needs more waits for the zoom, and the buildings keep the table.
+   */
+  plazaShare: number;
 }
 
 export interface LayoutOptions {
@@ -147,7 +152,9 @@ export interface BuildingLayout {
   label: string;
   /** Its share of the quarter's table. */
   plot: Polygon;
-  /** Footprint of the block: the plot without half a street on every side. */
+  /** The lot: the plot without half a street on every side. */
+  lot: Polygon;
+  /** Footprint of the block: a rectangle on the lot. */
   poly: Polygon;
   /** Height it stands on: the quarter's table. */
   base: number;
@@ -159,6 +166,8 @@ export interface BuildingLayout {
   labelSize: { width: number; height: number } | null;
   /** Roof radius the name asks for at the zoom it is sized for. */
   roofRadius: number;
+  /** Set when the name is drawn on two lines. `labelSize` is that of the lines. */
+  labelLines?: string[];
   leaves: LeafLayout[];
 }
 
@@ -175,6 +184,8 @@ export interface TuftLayout {
   leaves: LeafLayout[];
   /** Only on a quarter that carries buildings. */
   city?: CityLayout;
+  /** Set when the name is drawn on two lines (a long name on a quarter with buildings). `labelSize` is that of the lines. */
+  labelLines?: string[];
 }
 
 export interface HeartLayout {
