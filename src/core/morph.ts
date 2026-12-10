@@ -19,6 +19,8 @@ export interface FrameRegion {
   titleSize: { width: number; height: number };
   heart: HeartLayout;
   tufts: string[];
+  /** A region on its way in or out of the grove whose heart does not hold its title yet, or any more: the title is not drawn. */
+  untitled?: true;
 }
 
 export interface FrameTuft {
@@ -64,18 +66,23 @@ export function frameOf(layout: CanopyLayout, k = 0): CanopyFrame {
   return {
     k,
     // A region squeezed to nothing in a layout between two others (layoutAt) has no polygon and is not drawn.
-    regions: layout.regions.filter((r) => r.poly.length >= 3).map((r) => ({ id: r.id, label: r.label, caption: r.caption, poly: r.poly, tone: r.tone, titleSize: r.titleSize, heart: r.heart, tufts: r.tufts })),
+    regions: layout.regions
+      .filter((r) => r.poly.length >= 3)
+      .map((r) => ({ id: r.id, label: r.label, caption: r.caption, poly: r.poly, tone: r.tone, titleSize: r.titleSize, heart: r.heart, tufts: r.tufts, ...(holdsTitle(r.heart, r.titleDisc) ? {} : { untitled: true as const }) })),
     tufts: layout.tufts.map((t) => ({ id: t.id, region: t.region, label: t.label, poly: t.poly, crown: t.crown, labelSize: t.labelSize, tableRadius: t.tableRadius, ...(t.city ? { city: t.city } : {}) })),
     buildings: layout.buildings.map((b) => ({ id: b.id, region: b.region, tuft: b.tuft, label: b.label, plot: b.plot, lot: b.lot, poly: b.poly, base: b.base, block: b.block, labelSize: b.labelSize })),
   };
 }
 
-const sameRegions = (a: CanopyLayout, b: CanopyLayout) => a.regions.length === b.regions.length && a.regions.every((r, i) => r.id === b.regions[i]!.id);
+/** A heart with room for the title's disc. The disc is cut 6 % wide, so a heart a little short of it still holds the title. */
+const holdsTitle = (heart: HeartLayout, titleDisc: number) => heart.r >= titleDisc * 0.95;
 const sameTufts = (a: RegionLayout, b: RegionLayout) => a.sub.ids.length === b.sub.ids.length && a.sub.ids.every((id, i) => id === b.sub.ids[i]);
 
 /**
- * Cells and crowns for morph position k in [0, 1]. Layouts with a different set of regions (grouping
- * changed) cannot be blended and jump at k = 0.5; so does a single region whose topics changed.
+ * Cells and crowns for morph position k in [0, 1]. A region that only one of the two layouts draws (it folds
+ * into the group region, or comes back out of it) shrinks to nothing where it is, or grows from nothing there,
+ * while the others take or give the room. A single region whose topics changed moves with the rest and jumps
+ * inside at k = 0.5.
  */
 export function interpolateLayout(a: CanopyLayout, b: CanopyLayout, k: number): CanopyFrame {
   return blend(a, b, k).frame;
@@ -94,24 +101,31 @@ function blend(a: CanopyLayout, b: CanopyLayout, k: number): { frame: CanopyFram
   const t = Math.min(1, Math.max(0, k));
   if (t === 0) return { frame: frameOf(a, 0), layout: a };
   if (t === 1) return { frame: frameOf(b, 1), layout: b };
-  if (!sameRegions(a, b)) {
-    const near = t < 0.5 ? a : b;
-    return { frame: frameOf(near, t), layout: near };
-  }
   const p = b.params;
 
-  const ids = a.regions.map((r) => r.id);
-  const sites = ids.map((id): Vec2 => [lerp(a.sites[id]![0], b.sites[id]![0], t), lerp(a.sites[id]![1], b.sites[id]![1], t)]);
-  const weights = ids.map((id) => lerpWeight(a.weights[id]!, b.weights[id]!, t));
+  // Every region either layout draws. One that is missing at an end has no area there and keeps its site.
+  const inB = new Map(b.regions.map((r) => [r.id, r]));
+  const inA = new Set(a.regions.map((r) => r.id));
+  const ends: [RegionLayout | null, RegionLayout | null][] = [...a.regions.map((r): [RegionLayout | null, RegionLayout | null] => [r, inB.get(r.id) ?? null]), ...b.regions.filter((r) => !inA.has(r.id)).map((r): [RegionLayout | null, RegionLayout | null] => [null, r])];
+  const ids = ends.map(([ra, rb]) => (ra ?? rb)!.id);
+  const tuftA = new Map(a.tufts.map((x) => [x.id, x]));
+  const tuftB = new Map(b.tufts.map((x) => [x.id, x]));
+  const sites = ids.map((id): Vec2 => {
+    const from = a.sites[id] ?? b.sites[id]!;
+    const to = b.sites[id] ?? a.sites[id]!;
+    return [lerp(from[0], to[0], t), lerp(from[1], to[1], t)];
+  });
+  const weights = ids.map((id) => lerpWeight(a.weights[id] ?? 0, b.weights[id] ?? 0, t));
   // Lerped weights alone can squeeze a small cell below both of its end sizes mid-flight. A few weight-only
   // steps (sites stay on their lerped path) pull every cell to the lerped area, so no heart gets too small for its title.
-  const areaA = a.regions.map((r) => Math.abs(polyArea(r.cell)));
-  const areaB = b.regions.map((r) => Math.abs(polyArea(r.cell)));
-  const T = areaA.map((x, i) => lerp(x, areaB[i]!, t));
+  const areaA = ends.map(([ra]) => (ra ? Math.abs(polyArea(ra.cell)) : 0));
+  const areaB = ends.map(([, rb]) => (rb ? Math.abs(polyArea(rb.cell)) : 0));
+  const T = areaA.map((x, i) => Math.max(lerp(x, areaB[i]!, t), 1e-9));
   let cells = fitWeights(b.bed, sites, weights, T);
   // The right area can still be the wrong shape: a cell whose site passes close to another's thins out. Such a
   // cell gets more area until its heart has room for the title again, as the layout itself does (a few rounds).
-  const need = ids.map((_, i) => Math.max(a.regions[i]!.titleDisc, b.regions[i]!.titleDisc) * 1.1);
+  // A region on its way in or out is not held to its title: it gives it up when the heart gets too small for it.
+  const need = ends.map(([ra, rb]) => (ra && rb && holdsTitle(ra.heart, ra.titleDisc) && holdsTitle(rb.heart, rb.titleDisc) ? Math.max(ra.titleDisc, rb.titleDisc) * 1.1 : 0));
   for (let round = 0; round < 6; round++) {
     let tight = false;
     cells.forEach((c, i) => {
@@ -124,8 +138,6 @@ function blend(a: CanopyLayout, b: CanopyLayout, k: number): { frame: CanopyFram
     if (!tight) break;
     cells = fitWeights(b.bed, sites, weights, T);
   }
-  const tuftA = new Map(a.tufts.map((x) => [x.id, x]));
-  const tuftB = new Map(b.tufts.map((x) => [x.id, x]));
 
   const regions: FrameRegion[] = [];
   const tufts: FrameTuft[] = [];
@@ -142,8 +154,9 @@ function blend(a: CanopyLayout, b: CanopyLayout, k: number): { frame: CanopyFram
   const labelOf = (id: string) => buildingB.get(id) ?? buildingA.get(id);
   const midRegions: RegionLayout[] = [];
   ids.forEach((id, i) => {
-    const ra = a.regions[i]!;
-    const rb = b.regions[i]!;
+    const [ea, eb] = ends[i]!;
+    const ra = (ea ?? eb)!;
+    const rb = (eb ?? ea)!;
     const poly = insetPoly(cells[i]!, p.gapRegion / 2);
     if (poly.length < 3) {
       // A cell squeezed to nothing is not drawn in this frame. The layout in between keeps the nearer end's region
@@ -158,16 +171,17 @@ function blend(a: CanopyLayout, b: CanopyLayout, k: number): { frame: CanopyFram
     const mid = (src: RegionLayout, sub: Placed, tableRadius: number[], titleDisc: number, heart: HeartLayout) =>
       midRegions.push({ ...src, cell: cells[i]!, poly, c: circle.c, r: circle.r, titleDisc, heart, sub: { ids: src.sub.ids, sites: sub.sites, weights: sub.weights, tableRadius } });
 
-    if (!sameTufts(ra, rb)) {
-      // The topics changed: the region moves with the frame, its inside jumps halfway.
-      const src = t < 0.5 ? ra : rb;
-      const from = t < 0.5 ? a : b;
+    if (!ea || !eb || !sameTufts(ra, rb)) {
+      // The topics changed: the region moves with the frame, its inside jumps halfway. A region on its way in or
+      // out has one inside only, which shrinks and grows with it, heart and all.
+      const src = !eb || (ea && t < 0.5) ? ra : rb;
+      const passing = !ea || !eb;
       const sub = place(src, circle.c, circle.r, src.sub.sites, src.sub.weights);
-      fitSub(sub, poly, shares(src), src.titleDisc, p.gapTuft);
-      const own = from === a ? tuftA : tuftB;
+      fitSub(sub, poly, shares(src), passing || !need[i] ? 0 : src.titleDisc, p.gapTuft);
+      const own = src === ea ? tuftA : tuftB;
       tufts.push(...subTufts(src, sub, poly, own, (j) => src.sub.tableRadius[j]!, p, (tid) => specOf(own.get(tid)), labelOf, buildings));
       const heart = heartOf(sub, poly, p.gapTuft);
-      regions.push({ ...base, heart, tufts: src.tufts });
+      regions.push({ ...base, heart, tufts: src.tufts, ...(holdsTitle(heart, src.titleDisc) ? {} : { untitled: true as const }) });
       mid(src, sub, src.sub.tableRadius, src.titleDisc, heart);
       return;
     }
@@ -184,13 +198,13 @@ function blend(a: CanopyLayout, b: CanopyLayout, k: number): { frame: CanopyFram
       sub,
       poly,
       sa.map((x, j) => lerp(x, sb[j]!, t)),
-      Math.max(ra.titleDisc, rb.titleDisc),
+      need[i] ? Math.max(ra.titleDisc, rb.titleDisc) : 0,
       p.gapTuft,
     );
     const tableRadius = rb.sub.tableRadius.map((x, j) => lerp(ra.sub.tableRadius[j]!, x, t));
     tufts.push(...subTufts(rb, sub, poly, tuftB, (j) => tableRadius[j]!, p, cityAt, labelOf, buildings));
     const heart = heartOf(sub, poly, p.gapTuft);
-    regions.push({ ...base, heart, tufts: rb.tufts });
+    regions.push({ ...base, heart, tufts: rb.tufts, ...(need[i] || holdsTitle(heart, rb.titleDisc) ? {} : { untitled: true as const }) });
     mid(rb, sub, tableRadius, Math.max(ra.titleDisc, rb.titleDisc), heart);
   });
   // The tufts of the layout in between: where the frame draws them, with the leaves of the nearer end.
