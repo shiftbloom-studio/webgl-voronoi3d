@@ -1521,7 +1521,8 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     },
     setView: (v, animate = true) => setTarget(v, animate),
     flyTo(id) {
-      const region = layout?.nodeRegion[id];
+      // The lens opens on the node's top-level region. (`nodeRegion` names the topic or building the node is drawn on.)
+      const region = carrierOf(id)?.tuft.region;
       if (region && region !== focus) setFocus(region);
       fly(id);
       if (nodes.has(id)) select(id);
