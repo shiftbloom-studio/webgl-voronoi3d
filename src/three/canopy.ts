@@ -7,7 +7,7 @@ import * as THREE from "three";
 import { fitZoom } from "../core/camera.js";
 import { type Violation, checkFrame, checkGuarantees, leafRing, titleScale } from "../core/check.js";
 import { type Vec2, contains, polyArea } from "../core/geometry.js";
-import { LENS_LIST, LENS_ZOOM, layoutCanopy, lensFit, regionNeighbours, resolveParams } from "../core/layout.js";
+import { LENS_LIST, LENS_REACH, LENS_ZOOM, layoutCanopy, lensFit, regionNeighbours, resolveParams } from "../core/layout.js";
 import { type CanopyFrame, frameOf, interpolateLayout, layoutAt } from "../core/morph.js";
 import { MORPH, bloomEase, regrowOf, searchBoost } from "../core/motion.js";
 import { type CorridorGraph, type RhizomeLayout, corridorGraph, routeRhizome } from "../core/rhizome.js";
@@ -222,6 +222,11 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     id: string;
     /** Topic and building names: the tuft they belong to. */
     tuft?: string;
+    /**
+     * Names on the city level: the flat ground they may use and its height. A building's name has its roof. A
+     * quarter's name has its table, without the lots the buildings stand on: the plaza and the streets around it.
+     */
+    area?: { poly: Vec2[]; h: number; lots?: Vec2[][] };
     at: [number, number, number];
     /** Titles: where they go below ground (the trunk base), with the room of the footprint there. */
     ground?: [number, number, number];
@@ -580,21 +585,38 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     for (const t of layout.tufts) {
       if (!t.label || !t.labelSize || !Number.isFinite(t.labelZoom)) continue;
       const el = document.createElement("div");
+      el.dataset.topic = t.id;
       el.style.cssText = `${base};font:${theme.fonts.topic};line-height:18px;letter-spacing:.08em;color:${theme.ink};opacity:0`;
       el.textContent = t.label;
       labelLayer.appendChild(el);
-      // On a quarter that carries buildings the name sits on the plaza.
+      // On a quarter that carries buildings the name sits on the plaza, on two lines when it is long.
       const c = t.city ? t.city.plaza.c : t.crown.c;
-      labels.push({ el, kind: "topic", id: t.id, tuft: t.id, at: [c[0], t.crown.height, c[1]], size: t.labelSize, room: 0, need: t.labelZoom });
+      if (t.labelLines) {
+        el.style.whiteSpace = "pre";
+        el.textContent = t.labelLines.join("\n");
+      }
+      labels.push({
+        el,
+        kind: "topic",
+        id: t.id,
+        tuft: t.id,
+        at: [c[0], t.crown.height, c[1]],
+        size: t.labelSize,
+        room: 0,
+        need: t.labelZoom,
+        ...(t.city ? { area: { poly: t.crown.table, h: t.crown.height, lots: layout.buildings.filter((b) => b.tuft === t.id).map((b) => b.lot) } } : {}),
+      });
     }
     for (const b of layout.buildings) {
       if (!b.label || !b.labelSize || !Number.isFinite(b.labelZoom)) continue;
       const el = document.createElement("div");
       el.dataset.building = b.id;
       el.style.cssText = `${base};font:${theme.fonts.building ?? theme.fonts.topic};line-height:16px;letter-spacing:.06em;color:${theme.ink};opacity:0`;
-      el.textContent = b.label;
+      el.textContent = b.labelLines ? b.labelLines.join("\n") : b.label;
+      if (b.labelLines) el.style.whiteSpace = "pre";
       labelLayer.appendChild(el);
-      labels.push({ el, kind: "building", id: b.id, tuft: b.tuft, at: [b.block.c[0], b.base + b.block.roofHeight, b.block.c[1]], size: b.labelSize, room: 0, need: b.labelZoom });
+      const h = b.base + b.block.roofHeight;
+      labels.push({ el, kind: "building", id: b.id, tuft: b.tuft, at: [b.block.c[0], h, b.block.c[1]], size: b.labelSize, room: 0, need: b.labelZoom, area: { poly: b.block.roof, h } });
     }
     const placed = new Map((rhizome?.hubs ?? []).map((h) => [h.id, h]));
     for (const h of under?.hubs ?? []) {
@@ -666,7 +688,11 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
           y -= block / 2;
           if (show) taken.push([x - w / 2, y - h / 2, x + w / 2, y - h / 2 + block + h]);
         } else if (show) taken.push(rectAt(x, y, w, h));
-      } else show = !morph && !below && view.zoom >= l.need - 1e-6;
+      } else {
+        show = !morph && !below && (view.zoom >= l.need - 1e-6 || fitsArea(l, pr, x, y));
+        // Names on plazas and roofs are in the way of hub names like titles are.
+        if (show && l.area) taken.push(rectAt(x, y, l.size.width, l.size.height));
+      }
       l.el.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) translate(-50%, -50%) scale(${scale.toFixed(3)})`;
       // Behind the veil, a title cut by the edge of the screen says less than none: it is hidden.
       if (away && l.kind === "title" && show) {
@@ -679,6 +705,42 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
       if (l.kind === "title") l.el.style.color = away ? muted : theme.ink;
     }
     placeHubLabels(pr, taken);
+  }
+
+  /**
+   * A name on a plaza or a roof shows from its label zoom on, whatever the view. Before that it shows when it
+   * fits as the view is now (a long roof seen along its length, a plaza with a street beside it): on its own
+   * roof, or on its own table clear of every lot, it cannot touch anything else. No block reaches past its lot
+   * on screen, because no face is steeper than the slope.
+   */
+  function fitsArea(l: Label, pr: Projection, x: number, y: number): boolean {
+    if (!l.area || l.area.poly.length < 3) return false;
+    const w = l.size.width / 2 + 1;
+    const h = l.size.height / 2 + 1;
+    if (x + w < 0 || x - w > screen.width || y + h < 0 || y - h > screen.height) return false;
+    const on = ccw(l.area.poly.map((q) => toScreen(pr, q[0], l.area!.h, q[1])));
+    for (let i = 0, n = on.length; i < n; i++) {
+      const a = on[i]!;
+      const b = on[(i + 1) % n]!;
+      const ex = b[0] - a[0];
+      const ey = b[1] - a[1];
+      // Every corner of the name on the inner side of this edge.
+      for (const [cx, cy] of [[x - w, y - h], [x + w, y - h], [x + w, y + h], [x - w, y + h]] as const) if (ex * (cy - a[1]) - ey * (cx - a[0]) < 0) return false;
+    }
+    for (const lot of l.area.lots ?? []) {
+      const P = ccw(lot.map((q) => toScreen(pr, q[0], l.area!.h, q[1])));
+      // Apart when the lot lies beyond one side of the name, or the name beyond one side of the lot.
+      let apart = P.every((q) => q[0] <= x - w) || P.every((q) => q[0] >= x + w) || P.every((q) => q[1] <= y - h) || P.every((q) => q[1] >= y + h);
+      for (let i = 0, n = P.length; i < n && !apart; i++) {
+        const a = P[i]!;
+        const b = P[(i + 1) % n]!;
+        const ex = b[0] - a[0];
+        const ey = b[1] - a[1];
+        apart = [[x - w, y - h], [x + w, y - h], [x + w, y + h], [x - w, y + h]].every(([cx, cy]) => ex * (cy! - a[1]) - ey * (cx! - a[0]) <= 0);
+      }
+      if (!apart) return false;
+    }
+    return true;
   }
 
   let tuftsInLens: { of: Set<string> | null; ids: Set<string> } = { of: null, ids: new Set() };
@@ -1144,8 +1206,24 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     const fit = lensFit(p, r.poly, r.c);
     const need = Math.max(1, ...layout.tufts.filter((t) => t.region === r.id && t.label && Number.isFinite(t.labelZoom)).map((t) => t.labelZoom));
     // The whole region stays in view: topic names that need more than a little past that wait for the zoom.
-    const zoom = Math.min(LENS_ZOOM, Math.max(1, Math.min(Math.max(fit, need * 1.002), fit * 1.12)));
+    const reach = layout.tufts.some((t) => t.region === r.id && t.city) ? LENS_REACH.city : LENS_REACH.topics;
     const at = { ...target, tilt: p.maxTilt };
+    // `lensFit` is the same whichever way the bed is turned. As the view is now the region often leaves room on
+    // screen (a wide screen, a region longer one way than the other): names may take the camera that far.
+    const flat = projection({ ...at, zoom: 1, center: [0, 0] }, screen, p);
+    const mid = toScreen(flat, r.c[0], -p.trunk * 0.35, r.c[1]);
+    let w = 1;
+    let h = 1;
+    for (const q of r.poly) {
+      for (const y of [0, -p.trunk * 0.7]) {
+        const s = toScreen(flat, q[0], y, q[1]);
+        w = Math.max(w, Math.abs(s[0] - mid[0]));
+        h = Math.max(h, Math.abs(s[1] - mid[1]));
+      }
+    }
+    const safe = safeRect(screen);
+    const onScreen = Math.min(safe.w / (2 * w), safe.h / (2 * h)) * 0.94;
+    const zoom = Math.min(LENS_ZOOM, Math.max(1, Math.min(Math.max(fit, need * 1.002), Math.max(fit * reach, onScreen))));
     // On a small screen the heart can be too small for its list even then: the camera moves in on the heart instead,
     // until the title and the first three notes fit.
     const count = Math.min(3, listedNotes(r.id).length);

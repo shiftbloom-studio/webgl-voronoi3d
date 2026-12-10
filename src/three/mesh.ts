@@ -6,7 +6,7 @@
 import * as THREE from "three";
 import { facetHeight } from "../core/block.js";
 import type { Facet } from "../core/crown.js";
-import { type Vec2, incircle } from "../core/geometry.js";
+import { type Vec2, clipHalf, incircle } from "../core/geometry.js";
 import type { CanopyFrame } from "../core/morph.js";
 import type { RhizomeLayout } from "../core/rhizome.js";
 import type { CanopyLayout, LeafLayout, NodeInput, Params } from "../core/types.js";
@@ -57,25 +57,62 @@ export function crownBuffers(frame: CanopyFrame, p: Params, theme: Theme, reuse?
       quad(V(a, -p.skirt), V(a, 0), V(b, 0), V(b, -p.skirt), skirt);
     }
   }
-  // The city: every block stands on its quarter's table. Walls are a shade darker than the crown, terraces a
-  // shade lighter, roofs (where the names sit) lightest, so the forms read from above as well as from the side.
+  // The city. Streets are the table itself; every lot is a shade darker, the plaza is bright like a heart.
+  // Walls are darkest and get lighter tier by tier, ridge roofs are a muted rose, flat roofs (where the names
+  // sit) are the lightest, so the forms read from above as well as from the side.
+  const dark = skirt.clone().lerp(new THREE.Color(theme.trunk), 0.5);
+  const flatAt = (poly: Vec2[], h: number, color: THREE.Color) => {
+    for (let j = 1; j < poly.length - 1; j++) tri(V(poly[0]!, h), V(poly[j + 1]!, h), V(poly[j]!, h), color);
+  };
+  for (const t of frame.tufts) {
+    const plaza = t.city?.plaza.poly;
+    if (plaza && plaza.length >= 3) flatAt(plaza, t.crown.height + 0.02, heart);
+  }
   for (const b of frame.buildings) {
     const base = tone.get(b.region) ?? c3.set(theme.tones[0]);
-    const wall = skirt.clone().lerp(ink, 0.16);
-    const terrace = base.clone().lerp(skirt, 0.45);
-    const roof = heart;
+    const lot = base.clone().lerp(skirt, 0.55);
+    const wall = skirt.clone().lerp(new THREE.Color(theme.trunk), 0.2);
+    const roofs = [skirt.clone().lerp(new THREE.Color(theme.runner), 0.34), skirt.clone().lerp(new THREE.Color(theme.runner), 0.22)];
+    flatAt(b.lot, b.base + 0.02, lot);
+    const colorOf = (f: Facet): THREE.Color => {
+      const tier = f.tier ?? 0;
+      // A ridge roof: the two pitched faces in rose, the steeper gable ends in the tone of the walls.
+      if (f.look === "roof") return Math.abs(f.slope) > b.block.tan * 0.9 ? wall.clone().lerp(heart, 0.35) : roofs[tier % 2]!;
+      if (f.look === "crown") return dark;
+      // A skylight: the steep face is glass, the gentle one is roof.
+      if (f.look === "glass") return Math.abs(f.slope) > b.block.tan * 0.9 ? heart : roofs[1]!;
+      if (f.look === "terrace") return base.clone().lerp(skirt, Math.max(0.1, 0.5 - tier * 0.14));
+      return wall.clone().lerp(heart, Math.min(0.6, tier * 0.17));
+    };
     for (const f of b.block.facets) {
-      const bare = b.block.parts[f.part ?? 0]?.rings[f.ring ?? 0]?.bare;
-      const color = bare ? roof : f.slope > 0 ? wall : terrace;
-      const up = (q: Vec2) => V(q, b.base + facetHeight(f, q));
+      const color = colorOf(f);
+      const up = (q: Vec2, lifted = 0) => V(q, b.base + facetHeight(f, q) + lifted);
       const m = f.poly.length;
       for (let j = 1; j < m - 1; j++) tri(up(f.poly[0]!), up(f.poly[j + 1]!), up(f.poly[j]!), color);
       for (let j = 0; j < m; j++) line.push(...lift(up(f.poly[j]!)), ...lift(up(f.poly[(j + 1) % m]!)));
+      const off = f.nx * f.a[0] + f.ny * f.a[1];
+      const depth = f.width ?? 0;
+      /** The part of the face between two distances from its outer side, drawn a hair above it. */
+      const band = (from: number, to: number, c: THREE.Color) => {
+        const strip = clipHalf(clipHalf(f.poly, f.nx, f.ny, off + to), -f.nx, -f.ny, -(off + from));
+        for (let j = 1; j < strip.length - 1; j++) tri(up(strip[0]!, 0.025), up(strip[j + 1]!, 0.025), up(strip[j]!, 0.025), c);
+      };
+      // A thin dark line where a tier steps back, and under the eaves of a ridge roof.
+      if (f.look === "terrace" && !f.bare) band(depth * 0.84, depth, dark);
+      if (f.look === "roof" && f.ring === 1) band(0, Math.min(depth * 0.14, 0.2), dark);
+      // Window bands on walls that are large enough: light panes in a row, halfway up.
+      if (f.look === "wall" && depth > 0.3) {
+        const span = f.len - depth * 1.5;
+        const pane = Math.max(depth * 0.55, 0.3);
+        const count = Math.min(9, Math.floor(span / (pane * 1.7)));
+        for (let k = 0; k < count; k++) {
+          const s = f.len / 2 + (k - (count - 1) / 2) * pane * 1.7;
+          const q = (ds: number, dn: number): Vec2 => [f.a[0] + f.tx * (s + ds) + f.nx * (depth * 0.5 + dn), f.a[1] + f.ty * (s + ds) + f.ny * (depth * 0.5 + dn)];
+          quad(up(q(-pane / 2, -depth * 0.2), 0.03), up(q(pane / 2, -depth * 0.2), 0.03), up(q(pane / 2, depth * 0.2), 0.03), up(q(-pane / 2, depth * 0.2), 0.03), heart);
+        }
+      }
     }
-    for (const pt of b.block.parts) {
-      const h = b.base + pt.top;
-      for (let j = 1; j < pt.cap.length - 1; j++) tri(V(pt.cap[0]!, h), V(pt.cap[j + 1]!, h), V(pt.cap[j]!, h), roof);
-    }
+    for (const cap of b.block.caps) flatAt(cap.poly, b.base + cap.h, cap.look === "glass" ? roofs[1]! : heart);
   }
   for (const r of frame.regions) {
     // A plate under each region closes the gaps between its own tufts; only the gaps between regions stay open.
