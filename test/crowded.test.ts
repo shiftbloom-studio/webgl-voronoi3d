@@ -181,6 +181,7 @@ const UNCHANGED: Record<string, string> = {
   "desktop, lens on inbox, cold": "54b43ba92d0d0e9e",
   "wide, lens on studio": "b3a25ca11f267ff9",
   "wide, lens on kitchen, cold": "d32ecb4c3dcf0d3b",
+  "wide desktop, lens on library": "d52b332c61ad5869",
 };
 
 describe("lens with nothing left to fold", () => {
@@ -277,4 +278,15 @@ describe("groves in which the lens already opened are laid out as before", () =>
       expect(digest(lens)).toBe(UNCHANGED[name]);
     });
   }
+});
+
+describe("a lens that opens without folding folds nothing", () => {
+  it("library on a wide desktop grows by a little under one and a half, and that is taken", () => {
+    const data = grove(7);
+    const overview = layoutCanopy(data, DESKTOP, measure);
+    const lens = layoutCanopy(data, DESKTOP, measure, { focus: "library", previous: overview });
+    expect(lens.regions.length).toBe(overview.regions.length);
+    expect(shareOf(lens, "library")).toBeGreaterThan(shareOf(overview, "library") * OPENS);
+    expect(digest(lens)).toBe(UNCHANGED["wide desktop, lens on library"]);
+  });
 });
