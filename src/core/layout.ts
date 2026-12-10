@@ -42,9 +42,11 @@ export const LENS_LIST = { max: 8, line: 17, width: 220 } as const;
 /** A focused region with this many notes or more takes the full lens share; fewer take less, down to half of it. */
 const LENS_FULL = 80;
 /**
- * A region in the lens asks for at least this many times the area it has in the overview, or for the largest
- * share a lens takes when that is less. It has opened when it holds all but 6 % of that: 1.5 times its overview area.
+ * A region in the lens has opened when it holds this many times the area it has in the overview (a fifth wider),
+ * and is then taken as it is. One that does not get there asks for LENS_GROWTH times that area, or for the largest
+ * share a lens takes when that is less, and the smallest other regions fold until it has all but 6 % of it.
  */
+const LENS_OPEN = 1.45;
 const LENS_GROWTH = 1.6;
 
 const byId = (a: { id: string }, b: { id: string }) => Number(a.id > b.id) - Number(a.id < b.id);
@@ -222,7 +224,7 @@ export function layoutCanopy(input: { regions: RegionInput[]; nodes: NodeInput[]
   let plain: { built: NonNullable<ReturnType<typeof buildRegions>>; top: Top[]; nodeRegion: Record<string, string> } | null = null;
   for (;;) {
     // In the lens a smaller lens is better than more folding: the focus shrinks before anything is grouped.
-    // It does not shrink to nothing: a region that is clicked opens (LENS_GROWTH). When the other titles leave no
+    // It does not shrink to nothing: a region that is clicked opens (LENS_OPEN). When the other titles leave no
     // room for that, the smallest regions fold into the group while the lens is open, and come back when it closes.
     // Last resort, with one other region left: the region keeps its overview size and its topic names wait for
     // the zoom, as everywhere else.
@@ -267,7 +269,7 @@ export function layoutCanopy(input: { regions: RegionInput[]; nodes: NodeInput[]
         // A set of regions that can only be drawn with the lens has no size to grow from, and is taken as it is.
         const without = from ? null : ask < 0 ? built : attempt(-1);
         if (without) from = areaOf(without);
-        if (from && areaOf(built) < 0.94 * least() * bedArea) {
+        if (from && areaOf(built) < Math.min(LENS_OPEN * from, 0.94 * least() * bedArea)) {
           plain ??= { built, top, nodeRegion: { ...nodeRegion } };
           built = null;
           continue;

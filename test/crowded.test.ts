@@ -53,8 +53,8 @@ const DESKTOP: Viewport = { width: 2228, height: 1180, inset: { top: 92, right: 
 
 /**
  * A region that opens takes at least this many times the area it has in the overview: 1.4 times the area is
- * 1.18 times as wide, enough to see at a glance and to give the heart room for its list. The layout asks for 1.6
- * and accepts 1.5; the rest is what the solver may miss a target area by.
+ * 1.18 times as wide, enough to see at a glance and to give the heart room for its list. The layout takes a lens
+ * as it is from 1.45 times, and asks for 1.6 where it has to make room; the rest is slack.
  */
 const OPENS = 1.4;
 
