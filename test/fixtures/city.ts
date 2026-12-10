@@ -7,6 +7,7 @@ import type { HubInput, NodeInput, RegionInput } from "../../src/index.js";
 import { BUILDING_FORMS, seeded } from "../../src/index.js";
 import { HUB_NAMES, grove } from "./grove.js";
 
+const LEAF_COLORS = ["#C81040", "#FF2E52", "#FF8FAB", "#FF8FAB", "#FFC2D3"];
 const BLOCK_NAMES = ["drafts", "notes", "plans", "lists", "letters", "sketches", "logs", "ideas", "fixes", "howto", "links", "specs", "tests", "audits", "trials", "minutes", "orders", "quotes", "terms", "sources"];
 
 /** A seeded shuffle (Fisher-Yates) of a copy of the list. */
@@ -63,9 +64,75 @@ export function cityGrove(seed = 7, scale = 1): { regions: RegionInput[]; nodes:
   return { regions, nodes: base.nodes.map((n) => (home.has(n.id) ? { ...n, region: home.get(n.id)! } : n)), hubs: base.hubs };
 }
 
+/** One building of each form, each alone on its quarter, with the notes its form is the default for. */
+export function formsSheet(seed = 7): { regions: RegionInput[]; nodes: NodeInput[]; hubs: HubInput[] } {
+  const rnd = seeded(seed * 3 + 1);
+  const regions: RegionInput[] = [{ id: "forms", parent: null, label: "forms", caption: "one of each" }];
+  const nodes: NodeInput[] = [];
+  const counts: Record<string, number> = { house: 4, row: 10, hall: 22, stepped: 44, tower: 70 };
+  for (const form of BUILDING_FORMS) {
+    regions.push({ id: `forms/${form}`, parent: "forms", label: form });
+    regions.push({ id: `forms/${form}/b`, parent: `forms/${form}`, label: form, form });
+    for (let i = 0; i < counts[form]!; i++) nodes.push({ id: `${form}#${i}`, region: `forms/${form}/b`, rank: rnd(), color: LEAF_COLORS[Math.floor(rnd() * LEAF_COLORS.length)]!, label: `${form} note ${i}` });
+  }
+  return { regions, nodes, hubs: [] };
+}
+
+/** The large district of `denseCity`, and its size. */
+export const DENSE = "atlas";
+
+/**
+ * Five districts, one of them large (about 325 notes in eight quarters, each with two to four buildings) and
+ * with long two-part names, as names joined from two entities are. Tight for names: the case the lens has to hold.
+ */
+export function denseCity(seed = 7): { regions: RegionInput[]; nodes: NodeInput[]; hubs: HubInput[] } {
+  const rnd = seeded(seed * 11 + 2);
+  const regions: RegionInput[] = [];
+  const nodes: NodeInput[] = [];
+  const note = (region: string, label: string) => {
+    const x = rnd();
+    const shape = x < 0.2 ? "diamond" : x < 0.28 ? "seed" : "leaf";
+    const color = shape === "diamond" ? "#B9AEB2" : shape === "seed" ? "#1A1216" : LEAF_COLORS[Math.floor(rnd() * LEAF_COLORS.length)]!;
+    nodes.push({ id: `${region}#${nodes.length}`, region, shape, color, rank: rnd() ** 1.6, t: rnd(), label });
+  };
+  const districts: [string, number, string[]][] = [
+    [DENSE, 325, ["vectorize · search", "wrangler · deploys", "ranking · bm25", "embeddings · cache", "certificates · dns", "billing · stripe", "queues · retries", "docs · changelog"]],
+    ["harbor", 180, ["tides · charts", "moorings", "crew · rota", "repairs"]],
+    ["lumen", 150, ["lamps · wiring", "sensors", "scenes"]],
+    ["scout", 93, ["trails · maps", "gear", "weather"]],
+    ["profile", 77, ["habits", "people", "places"]],
+  ];
+  for (const [d, total, quarters] of districts) {
+    regions.push({ id: d, parent: null, label: d, caption: `${total} notes` });
+    quarters.forEach((q, i) => {
+      const qid = `${d}/${i}`;
+      regions.push({ id: qid, parent: d, label: q });
+      const words = q.split(" · ");
+      const blocks = Array.from({ length: 2 + ((i + d.length) % 3) }, (_, b) => {
+        const label = b < words.length ? words[b]! : `${words[b % words.length]!} ${BLOCK_NAMES[(i * 3 + b) % BLOCK_NAMES.length]!}`;
+        regions.push({ id: `${qid}/${b}`, parent: qid, label });
+        return `${qid}/${b}`;
+      });
+      const pull = blocks.map(() => 0.4 + rnd() ** 2 * 2);
+      const sum = pull.reduce((s, x) => s + x, 0);
+      for (let k = 0; k < Math.round(total / quarters.length); k++) {
+        if (rnd() < 0.15) {
+          note(qid, `${words[0]!} note ${k}`);
+          continue;
+        }
+        let x = rnd() * sum;
+        let b = 0;
+        while (b < blocks.length - 1 && x > pull[b]!) x -= pull[b++]!;
+        note(blocks[b]!, `${words[b % words.length]!} note ${k}`);
+      }
+    });
+  }
+  const hubs: HubInput[] = HUB_NAMES.slice(0, 6).map((nm, i) => ({ id: `hub:${nm}`, label: nm, regions: [districts[i % 5]![0], districts[(i + 2) % 5]![0]], weight: 5 + i * 4 }));
+  return { regions, nodes, hubs };
+}
+
 const DISTRICTS = ["harbour", "old town", "market", "mill", "heights", "garden row", "station", "quarry", "riverside", "campus", "foundry", "meadow"];
 const QUARTERS = ["letters", "accounts", "repairs", "recipes", "journeys", "people", "tools", "reading"];
-const LEAF_COLORS = ["#C81040", "#FF2E52", "#FF8FAB", "#FF8FAB", "#FFC2D3"];
 
 /** A large grove: 12 districts, 60 quarters, 300 buildings and about 5000 nodes, a tenth of them on the quarters themselves. */
 export function bigCity(seed = 7, total = 5000): { regions: RegionInput[]; nodes: NodeInput[]; hubs: HubInput[] } {

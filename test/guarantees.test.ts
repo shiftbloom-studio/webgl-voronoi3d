@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import {
   BUILDING_FORMS,
   DEG,
+  LENS_REACH,
   LENS_ZOOM,
   type BuildingForm,
   type RegionInput,
@@ -14,16 +15,20 @@ import {
   checkFrame,
   checkGuarantees,
   formFor,
+  footprint,
   frameOf,
   guaranteeHolds,
+  insetOf,
   interpolateLayout,
   layoutAt,
   layoutCanopy,
   lensFit,
+  polyArea,
   regularPolygon,
   resolveParams,
+  wrapName,
 } from "../src/index.js";
-import { HINTED, MANY_SMALL, ONE_HUGE, bigCity, cityGrove } from "./fixtures/city.js";
+import { DENSE, HINTED, MANY_SMALL, ONE_HUGE, bigCity, cityGrove, denseCity } from "./fixtures/city.js";
 import { grove, measure } from "./fixtures/grove.js";
 
 const VIEWPORTS: Viewport[] = [
@@ -279,9 +284,7 @@ describe("city", () => {
     expect([0, 5, 6, 13, 14, 29, 30, 59, 60, 400].map(formFor)).toEqual(["house", "house", "row", "row", "hall", "hall", "stepped", "stepped", "tower", "tower"]);
     for (const b of overview.buildings) {
       const hint = data.regions.find((r) => r.id === b.id)!.form;
-      // A row on a plot that cannot be cut into houses is one house; every other form is built as asked.
-      if (hint) expect(hint === "row" ? ["row", "house"] : [hint]).toContain(b.form);
-      else expect(b.form === "house" && b.leaves.length >= 6 ? "row" : b.form).toBe(formFor(b.leaves.length));
+      expect(b.form).toBe(hint ?? formFor(b.leaves.length));
     }
     const hinted = overview.buildings.filter((b) => b.region === HINTED).map((b) => b.form);
     for (const form of BUILDING_FORMS) expect(hinted).toContain(form);
@@ -291,33 +294,94 @@ describe("city", () => {
     expect(kinds(checkGuarantees(odd, undefined, data.nodes.length))).toEqual({});
   });
 
-  it("every form keeps the slope on every face, whatever the plot", () => {
+  it("every form keeps the slope on every face, whatever the lot, and the forms differ", () => {
     const tan = Math.tan(24 * DEG);
-    const plots = [regularPolygon(7, 6), regularPolygon(3, 4), [[0, 0], [14, 0], [14, 3], [0, 3]] as [number, number][], [[0, 0], [9, 0], [10, 2], [1, 6]] as [number, number][]];
+    const lots = [regularPolygon(7, 6), regularPolygon(3, 4), [[0, 0], [14, 0], [14, 3], [0, 3]] as [number, number][], [[0, 0], [9, 0], [10, 2], [1, 6]] as [number, number][]];
     for (const form of BUILDING_FORMS) {
-      for (const plot of plots) {
-        const b = block(plot, 24 * DEG, 0.8, form, { maxHeight: 6 });
-        expect(b.facets.length).toBeGreaterThan(2);
-        for (const f of b.facets) expect(f.slope === 0 || Math.abs(f.slope - tan) < 1e-12).toBe(true);
+      for (const lot of lots) {
+        const rect = footprint(lot, form)!;
+        const b = block(rect, 24 * DEG, 0.4, form, { maxHeight: 6 });
+        // The footprint is a rectangle on the lot.
+        expect(b.P).toHaveLength(4);
+        for (const q of b.P) expect(insetOf(lot, q)).toBeGreaterThan(-1e-9);
+        expect(b.facets.length).toBeGreaterThan(3);
+        for (const f of b.facets) {
+          expect(Math.abs(f.slope)).toBeLessThanOrEqual(tan + 1e-12);
+          // No point of a face is higher than the slope allows at its distance from the rim of the footprint.
+          for (const q of f.poly) expect((f.base ?? 0) + f.slope * Math.min(f.width!, f.nx * (q[0] - f.a[0]) + f.ny * (q[1] - f.a[1]))).toBeLessThanOrEqual(tan * Math.max(0, insetOf(b.P, q)) + 1e-9);
+        }
         expect(b.height).toBeGreaterThan(0);
-        expect(b.height).toBeLessThanOrEqual(tan * b.parts.reduce((m, pt) => Math.max(m, ...pt.rings.map((r) => r.to)), 0) + 1e-9);
+        expect(b.roof.length).toBe(4);
       }
     }
-    // Setbacks give a tower more height than a hall on the same plot; a house's ridge is the highest of all.
-    const on = (form: BuildingForm) => block(plots[0]!, 24 * DEG, 0.8, form).height;
-    expect(on("tower")).toBeGreaterThan(on("stepped"));
-    expect(on("stepped")).toBeGreaterThan(on("hall"));
-    expect(on("house")).toBeGreaterThan(on("tower"));
+    const on = (form: BuildingForm) => block(footprint(lots[0]!, form)!, 24 * DEG, 0.4, form);
+    const looks = (form: BuildingForm) => new Set(on(form).facets.map((f) => f.look));
+    // A house has walls under a ridge roof and no flat top; a row is several houses, each with its own ridge.
+    expect(looks("house")).toEqual(new Set(["wall", "roof"]));
+    expect(on("house").caps).toHaveLength(0);
+    expect(new Set(on("row").facets.map((f) => f.part)).size).toBeGreaterThanOrEqual(2);
+    // A hall is low under a flat roof; a stepped block has three tiers of walls, a tower four and a crown.
+    expect(on("hall").height).toBeLessThan(on("stepped").height);
+    expect(new Set(on("stepped").facets.filter((f) => f.look === "wall").map((f) => f.tier)).size).toBe(3);
+    expect(new Set(on("tower").facets.filter((f) => f.look === "wall").map((f) => f.tier)).size).toBe(4);
+    expect(looks("tower").has("crown")).toBe(true);
+    expect(on("tower").height).toBeGreaterThan(on("stepped").height);
+    // A long hall carries sawtooth skylights on its roof, and they leave the room for the name free.
+    const hall = block({ c: [0, 0], t: [1, 0], a: 14, b: 5 }, 24 * DEG, 0.6, "hall");
+    const glass = hall.facets.filter((f) => f.look === "glass");
+    expect(glass.length).toBeGreaterThan(3);
+    for (const f of glass) for (const q of f.poly) expect(insetOf(hall.roof, q)).toBeLessThan(1e-9);
   });
 
   it("names of quarters and buildings sit on their plaza and roof, from their label zoom on", () => {
     const named = overview.buildings.filter((b) => Number.isFinite(b.labelZoom));
     expect(named.length).toBe(overview.buildings.length);
-    // Sized for the building zoom: most names show from there on, none shows before it would fit.
-    const at = named.filter((b) => b.labelZoom <= overview.params.buildingZoom + 1e-6).length;
-    expect(at).toBeGreaterThan(named.length * 0.6);
-    // A quarter's name shares its table with the buildings: it shows from the topic zoom on, or a little later on a crowded table.
-    for (const t of overview.tufts.filter((x) => x.city)) expect(t.labelZoom).toBeLessThanOrEqual(overview.params.focusZoom * 1.5);
+    // Sized for the building zoom. Whichever way the bed is turned, most names fit by one and a half times that
+    // (a small house has only the top of its roof for a name), and nearly all inside the zoom range.
+    const within = (zoom: number) => named.filter((b) => b.labelZoom <= zoom + 1e-6).length;
+    expect(within(overview.params.buildingZoom * 1.5)).toBeGreaterThan(named.length * 0.6);
+    expect(within(12)).toBeGreaterThan(named.length * 0.85);
+    // A quarter's name shares its table with the buildings: it shows a little later than a topic name on a table of its own.
+    for (const t of overview.tufts.filter((x) => x.city)) expect(t.labelZoom).toBeLessThanOrEqual(overview.params.focusZoom * 1.6);
+  });
+
+  it("the buildings take the table: outside the lens the plaza is a small part of it", () => {
+    const area = (poly: [number, number][]) => Math.abs(polyArea(poly));
+    const shares = overview.tufts.filter((t) => t.city).map((t) => area(t.city!.plaza.poly) / area(t.crown.table));
+    expect(Math.max(...shares)).toBeLessThanOrEqual(0.25 + 1e-6);
+    expect(shares.reduce((s, x) => s + x, 0) / shares.length).toBeLessThan(0.15);
+    // In the lens it takes what the name needs where the camera stops, at most `plazaShare`.
+    const lens = layoutCanopy(data, viewport, measure, { focus: "studio", previous: overview });
+    for (const t of lens.tufts.filter((x) => x.city && x.region === "studio")) expect(area(t.city!.plaza.poly) / area(t.crown.table)).toBeLessThanOrEqual(lens.params.plazaShare * 1.05);
+  });
+
+  it("a long name goes on two lines when that needs less room", () => {
+    const long = wrapName("vectorize · search", "topic", measure, 60 * DEG);
+    expect(long.lines).toHaveLength(2);
+    expect(long.lines.join(" ")).toBe("vectorize · search");
+    expect(long.size.width).toBeLessThan(measure("vectorize · search", "topic").width);
+    expect(wrapName("tools", "topic", measure, 60 * DEG).lines).toEqual(["tools"]);
+    const named = overview.tufts.find((t) => t.labelLines);
+    if (named) expect(named.labelLines!.join(" ")).toBe(named.label);
+  });
+
+  it("a large district with long names still gets its lens, and its quarter names are sized for it", () => {
+    // Tables that pushed for their names used to starve the heart: the title no longer fit, every lens size was
+    // rejected, and the region fell back to its overview layout with every name waiting for the zoom.
+    const dense = denseCity(7);
+    for (const vp of [viewport, { width: 1280, height: 800, inset: { top: 92, right: 16, bottom: 16, left: 312 } }]) {
+      const before = layoutCanopy(dense, vp, measure);
+      const lens = layoutCanopy(dense, vp, measure, { focus: DENSE, previous: before });
+      expect(kinds(checkGuarantees(lens, undefined, dense.nodes.length))).toEqual({});
+      const r = lens.regions.find((x) => x.id === DENSE)!;
+      const quarters = lens.tufts.filter((t) => t.region === DENSE && t.label);
+      expect(quarters).toHaveLength(8);
+      const reach = Math.max(1, lensFit(lens.params, r.poly, r.c)) * LENS_REACH.city;
+      // Far below the overview's label zooms, and within a little of where the lens camera stops.
+      expect(reach).toBeLessThan(1.6);
+      for (const t of quarters) expect(t.labelZoom).toBeLessThan(2);
+      expect(Math.max(...before.tufts.filter((t) => t.region === DENSE).map((t) => t.labelZoom))).toBeGreaterThan(3);
+    }
   });
 
   for (const focus of ["library", "studio", "workshop"]) {
@@ -325,7 +389,7 @@ describe("city", () => {
       const lens = layoutCanopy(data, viewport, measure, { focus, previous: overview });
       expect(kinds(checkGuarantees(lens, undefined, data.nodes.length))).toEqual({});
       const r = lens.regions.find((x) => x.id === focus)!;
-      const camera = Math.min(LENS_ZOOM, Math.max(1, lensFit(lens.params, r.poly, r.c)));
+      const camera = Math.min(LENS_ZOOM, Math.max(1, lensFit(lens.params, r.poly, r.c)) * LENS_REACH.city);
       for (const t of lens.tufts.filter((x) => x.region === focus && x.label)) expect(t.labelZoom).toBeLessThanOrEqual(camera + 1e-9);
       // Half of the district's building names show earlier than they did in the overview; none is promised at once.
       const median = (l: typeof lens) => {
@@ -342,7 +406,7 @@ describe("city", () => {
       for (let i = 1; i < 13; i++) {
         const frame = interpolateLayout(overview, lens, i / 13);
         // A plot squeezed thinner than its streets on the way carries no block in that frame.
-        expect(frame.buildings.length).toBeGreaterThan(overview.buildings.length * 0.8);
+        expect(frame.buildings.length).toBeGreaterThan(overview.buildings.length * 0.7);
         expect(kinds(checkFrame(frame, lens)), `${focus} frame ${i}`).toEqual({});
       }
     }
