@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: MIT
+//
+// The morph is one movement: between two frames next to each other no region and no tuft jumps, also when
+// regions fold into the group region on the way, or come back out of it.
+
+import { describe, expect, it } from "vitest";
+import { type CanopyFrame, type CanopyLayout, type Polygon, type Viewport, checkFrame, frameOf, interpolateLayout, layoutAt, layoutCanopy, polyArea, polyCentroid } from "../src/index.js";
+import { grove, measure } from "./fixtures/grove.js";
+
+const STEPS = 60;
+
+/**
+ * The largest step between two neighbouring frames of a morph cut into `STEPS` equal parts: the area a region
+ * or tuft gains or loses, as a share of the bed, and how far its centre moves, as a share of the bed's radius.
+ * Something that is in one frame and not in the next counts with its whole area.
+ */
+function steps(frames: CanopyFrame[], layout: CanopyLayout): { region: number; tuft: number; move: number; at: string } {
+  const bed = Math.abs(polyArea(layout.bed));
+  const radius = layout.params.bedRadius;
+  const worst = { region: 0, tuft: 0, move: 0, at: "" };
+  const table = (list: { id: string; poly: Polygon }[]) => new Map(list.map((x) => [x.id, { area: Math.abs(polyArea(x.poly)), c: polyCentroid(x.poly) }]));
+  for (let i = 1; i < frames.length; i++) {
+    for (const kind of ["region", "tuft"] as const) {
+      const a = table(kind === "region" ? frames[i - 1]!.regions : frames[i - 1]!.tufts);
+      const b = table(kind === "region" ? frames[i]!.regions : frames[i]!.tufts);
+      for (const id of new Set([...a.keys(), ...b.keys()])) {
+        const jump = Math.abs((a.get(id)?.area ?? 0) - (b.get(id)?.area ?? 0)) / bed;
+        if (jump > worst[kind]) {
+          worst[kind] = jump;
+          worst.at = `${kind} ${id} at frame ${i}`;
+        }
+        const [pa, pb] = [a.get(id), b.get(id)];
+        if (kind === "region" && pa && pb) worst.move = Math.max(worst.move, Math.hypot(pa.c[0] - pb.c[0], pa.c[1] - pb.c[1]) / radius);
+      }
+    }
+  }
+  return worst;
+}
+
+const framesOf = (a: CanopyLayout, b: CanopyLayout) => Array.from({ length: STEPS + 1 }, (_, i) => (i === 0 ? frameOf(a) : interpolateLayout(a, b, i / STEPS)));
+const kinds = (v: { kind: string }[]) => v.reduce<Record<string, number>>((m, x) => ((m[x.kind] = (m[x.kind] ?? 0) + 1), m), {});
+
+/**
+ * One sixtieth of a morph changes a region or a tuft by no more than this much of the bed, and moves a region's
+ * centre by no more than this much of the bed's radius. Lenses that fold nothing stay inside these bounds (the
+ * first test pins that; the roughest steps measured on them were 1.1 %, 2.7 % and 3.7 %), so the bounds say:
+ * folding is no rougher than an ordinary lens. A region that is cut in or out at the halfway point takes its
+ * whole area in one step: 15 to 23 % of the bed, and its neighbours move by a third of the radius.
+ */
+const AREA = 0.02;
+const TUFT = 0.04;
+const MOVE = 0.06;
+
+describe("the morph glides", () => {
+  const data = grove(7);
+
+  it("a lens that folds nothing sets the measure", () => {
+    const viewport: Viewport = { width: 1112, height: 792 };
+    const overview = layoutCanopy(data, viewport, measure);
+    const lens = layoutCanopy(data, viewport, measure, { focus: "library", previous: overview });
+    expect(lens.regions.map((r) => r.id)).toEqual(overview.regions.map((r) => r.id));
+    const worst = steps(framesOf(overview, lens), lens);
+    expect(worst.region, worst.at).toBeLessThan(AREA);
+    expect(worst.tuft, worst.at).toBeLessThan(TUFT);
+    expect(worst.move).toBeLessThan(MOVE);
+  });
+
+  describe("a lens that folds two regions into a new group", () => {
+    const viewport: Viewport = { width: 760, height: 900 };
+    const overview = layoutCanopy(data, viewport, measure);
+    const lens = layoutCanopy(data, viewport, measure, { focus: "studio", previous: overview });
+
+    it("folds", () => {
+      expect(overview.regions.some((r) => r.members)).toBe(false);
+      expect(lens.regions.find((r) => r.members)?.members).toEqual(["inbox", "kitchen"]);
+    });
+
+    it("opens in one movement, through valid frames", () => {
+      const frames = framesOf(overview, lens);
+      const worst = steps(frames, lens);
+      expect(worst.region, worst.at).toBeLessThan(AREA);
+      expect(worst.tuft, worst.at).toBeLessThan(TUFT);
+      expect(worst.move).toBeLessThan(MOVE);
+      for (const [i, frame] of frames.entries()) if (i % 3 === 0) expect(kinds(checkFrame(frame, lens)), `frame ${i}`).toEqual({});
+    });
+
+    it("closes in one movement, through valid frames", () => {
+      const back = layoutCanopy(data, viewport, measure, { previous: lens });
+      const frames = framesOf(lens, back);
+      const worst = steps(frames, back);
+      expect(worst.region, worst.at).toBeLessThan(AREA);
+      expect(worst.tuft, worst.at).toBeLessThan(TUFT);
+      expect(worst.move).toBeLessThan(MOVE);
+      for (const [i, frame] of frames.entries()) if (i % 3 === 0) expect(kinds(checkFrame(frame, back)), `frame ${i}`).toEqual({});
+    });
+
+    it("a lens on another region that folds others moves on from the first", () => {
+      const next = layoutCanopy(data, viewport, measure, { focus: "library", previous: lens });
+      const frames = framesOf(lens, next);
+      const worst = steps(frames, next);
+      expect(worst.region, worst.at).toBeLessThan(AREA);
+      expect(worst.tuft, worst.at).toBeLessThan(TUFT);
+      for (const [i, frame] of frames.entries()) if (i % 3 === 0) expect(kinds(checkFrame(frame, next)), `frame ${i}`).toEqual({});
+    });
+
+    it("interrupted on the way, it turns back from where it is", () => {
+      const mid = layoutAt(overview, lens, 0.4);
+      const shown = interpolateLayout(overview, lens, 0.4);
+      const back = layoutCanopy(data, viewport, measure, { previous: mid });
+      // The first frame of the way back is the frame that was on screen.
+      const frames = [shown, ...framesOf(mid, back)];
+      const worst = steps(frames, back);
+      expect(worst.region, worst.at).toBeLessThan(AREA);
+      expect(worst.tuft, worst.at).toBeLessThan(TUFT);
+      for (const [i, frame] of frames.entries()) if (i % 3 === 0) expect(kinds(checkFrame(frame, back)), `frame ${i}`).toEqual({});
+    });
+  });
+});
