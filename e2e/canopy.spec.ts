@@ -282,3 +282,107 @@ test("a lens open from the start gets its camera at once", async ({ page }) => {
   expect(lens.view.zoom).toBeGreaterThan(1);
   expect(await violations(page)).toEqual([]);
 });
+
+test("a lens that folds regions into the group opens and closes in one movement", async ({ page }) => {
+  // On a narrow window the other titles leave the lens no room, and the smallest regions fold while it is open.
+  await page.setViewportSize({ width: 760, height: 900 });
+  await page.goto("/?city=0&motion=0");
+  await page.waitForFunction(() => Boolean(window.__canopy?.layout));
+  const ids = () => page.evaluate(() => window.__canopy!.layout!.regions.map((r) => r.id).sort().join(" "));
+  const centre = async (name: string) => {
+    const b = (await page.locator("b", { hasText: new RegExp(`^${name}$`) }).boundingBox())!;
+    return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+  };
+  // Which lenses fold depends on the fonts of the machine: those that draw other regions than the overview. Of
+  // these, the one lowest on the screen is clicked, clear of the controls at the top.
+  const overview = await ids();
+  let folding: string | null = null;
+  let lowest = 0;
+  for (const name of overview.split(" ")) {
+    const y = (await centre(name)).y;
+    await page.goto(`/?city=0&motion=0&focus=${name}`);
+    await page.waitForFunction(() => Boolean(window.__canopy?.layout));
+    if ((await ids()) !== overview && y > lowest) [folding, lowest] = [name, y];
+    await page.goto("/?city=0&motion=0");
+    await page.waitForFunction(() => Boolean(window.__canopy?.layout));
+  }
+  expect(folding, "a lens that folds at 760x900").not.toBeNull();
+
+  await page.goto("/?city=0");
+  await page.waitForFunction(() => Boolean(window.__canopy?.layout));
+  /** Every frame drawn for 900 ms: how far the morph is, and each region's share of the bed and its centre. */
+  const sample = () =>
+    page.evaluate(async () => {
+      const bed = Math.PI * window.__canopy!.layout!.params.bedRadius ** 2;
+      const out: { k: number; violations: number; regions: Record<string, [number, number, number]> }[] = [];
+      const read = () => {
+        const frame = window.__canopy!.frame!;
+        const regions: Record<string, [number, number, number]> = {};
+        for (const r of frame.regions) {
+          let area = 0;
+          let x = 0;
+          let y = 0;
+          r.poly.forEach((p, i) => {
+            const q = r.poly[(i + 1) % r.poly.length]!;
+            area += (p[0] * q[1] - q[0] * p[1]) / 2;
+            x += p[0] / r.poly.length;
+            y += p[1] / r.poly.length;
+          });
+          regions[r.id] = [Math.abs(area) / bed, x, y];
+        }
+        out.push({ k: frame.k, violations: window.__canopy!.checkGuarantees().length, regions });
+      };
+      read();
+      const t0 = performance.now();
+      while (performance.now() - t0 < 900) {
+        await new Promise((r) => requestAnimationFrame(r));
+        read();
+      }
+      return out;
+    });
+  /**
+   * Between two frames a region's area changes by its share of the way the morph went between them (k is the
+   * morph's position; a quarter more is allowed), plus 2 % of the bed for the cells settling. Its centre moves
+   * by no more than twice its share of the way, plus 6 % of the bed's radius. A region that is cut in or out
+   * halfway changes by all of its area in one frame, however short that frame is.
+   */
+  const jumps = (frames: Awaited<ReturnType<typeof sample>>, radius: number) => {
+    const first = frames[0]!.regions;
+    const last = frames.at(-1)!.regions;
+    const out: string[] = [];
+    for (let i = 1; i < frames.length; i++) {
+      const [a, b] = [frames[i - 1]!, frames[i]!];
+      // The last frame of the morph and the layout at rest are the same canopy; k starts again at 0 there.
+      const dk = Math.max(0, (b.k === 0 && a.k > 0 ? 1 : b.k) - a.k);
+      for (const id of new Set([...Object.keys(a.regions), ...Object.keys(b.regions)])) {
+        const [pa, pb] = [a.regions[id], b.regions[id]];
+        const way = Math.abs((last[id]?.[0] ?? 0) - (first[id]?.[0] ?? 0));
+        const step = Math.abs((pb?.[0] ?? 0) - (pa?.[0] ?? 0));
+        if (step > 1.25 * dk * way + 0.02) out.push(`${id}: ${(step * 100).toFixed(1)} % of the bed in one frame (k ${a.k.toFixed(2)} to ${b.k.toFixed(2)})`);
+        if (!pa || !pb || !first[id] || !last[id]) continue;
+        const far = Math.hypot(last[id]![1] - first[id]![1], last[id]![2] - first[id]![2]);
+        const move = Math.hypot(pb[1] - pa[1], pb[2] - pa[2]);
+        if (move > 2 * dk * far + 0.06 * radius) out.push(`${id}: moved ${((move / radius) * 100).toFixed(1)} % of the radius in one frame (k ${a.k.toFixed(2)} to ${b.k.toFixed(2)})`);
+      }
+    }
+    return out;
+  };
+  const radius = await page.evaluate(() => window.__canopy!.layout!.params.bedRadius);
+
+  const at = await centre(folding!);
+  await page.mouse.click(at.x, at.y);
+  const opening = await sample();
+  await expect.poll(() => page.evaluate(() => window.__canopy!.layout?.focus)).toBe(folding);
+  expect(await ids()).not.toBe(overview);
+  expect(opening.filter((f) => f.k > 0 && f.k < 1).length, "frames of the opening morph").toBeGreaterThan(1);
+  expect(opening.filter((f) => f.violations > 0)).toEqual([]);
+  expect(jumps(opening, radius)).toEqual([]);
+
+  await page.getByRole("button", { name: "overview" }).click();
+  const closing = await sample();
+  await expect.poll(() => page.evaluate(() => window.__canopy!.layout?.focus ?? null)).toBeNull();
+  expect(await ids()).toBe(overview);
+  expect(closing.filter((f) => f.k > 0 && f.k < 1).length, "frames of the closing morph").toBeGreaterThan(1);
+  expect(closing.filter((f) => f.violations > 0)).toEqual([]);
+  expect(jumps(closing, radius)).toEqual([]);
+});
