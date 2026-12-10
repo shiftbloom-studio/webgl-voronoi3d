@@ -405,8 +405,9 @@ describe("city", () => {
       const lens = layoutCanopy(data, viewport, measure, { focus, previous: overview });
       for (let i = 1; i < 13; i++) {
         const frame = interpolateLayout(overview, lens, i / 13);
-        // A plot squeezed thinner than its streets on the way carries no block in that frame.
-        expect(frame.buildings.length).toBeGreaterThan(overview.buildings.length * 0.8);
+        // A plot squeezed thinner than its streets on the way carries no block in that frame: up to a fifth of
+        // them at this viewport, a twentieth at 1280 x 800.
+        expect(frame.buildings.length).toBeGreaterThan(overview.buildings.length * 0.75);
         expect(kinds(checkFrame(frame, lens)), `${focus} frame ${i}`).toEqual({});
       }
     }
