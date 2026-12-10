@@ -245,6 +245,8 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     leaving?: true;
   }
   let labels: Label[] = [];
+  /** The overview as it was laid out last, and what it was laid out from. */
+  let overview: { layout: CanopyLayout; made: unknown[] } | null = null;
   /** Regions of the layout a running morph comes from that the new one does not draw. */
   let leaving: CanopyLayout["regions"] = [];
 
@@ -337,15 +339,24 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     // heart holds it, and it is about as wide as the caption it replaces, so no region gets folded away by a search.
     const hits = hitCounts();
     const regions = hits ? opts.regions.map((r) => (hits.get(r.id) ? { ...r, caption: strings.hits(hits.get(r.id)!) } : r)) : opts.regions;
-    layout = layoutCanopy({ regions, nodes: opts.nodes }, { width: screen.width, height: screen.height, inset: screen.inset }, measure, {
-      focus,
-      areaBoost: opts.highlight instanceof Map ? (searchBoost(opts.regions, opts.nodes, opts.highlight) ?? undefined) : undefined,
-      // Seeded from where the canopy is now, not from the old target: a running morph's cells then keep their
-      // order and do not pass through each other on the way to the new target.
-      previous: before,
-      params: opts.params,
-      more: strings.more,
-    });
+    const areaBoost = opts.highlight instanceof Map ? (searchBoost(opts.regions, opts.nodes, opts.highlight) ?? undefined) : undefined;
+    // The overview is laid out once for what it is made of. Closing the lens goes back to that layout, every
+    // region where it was: laid out again from where the lens left the cells, it would be another overview.
+    const plain = !focus && !hits && !areaBoost;
+    const made = [opts.regions, opts.nodes, screen.width, screen.height, screen.inset.top, screen.inset.right, screen.inset.bottom, screen.inset.left, measure, opts.params, strings.more];
+    if (plain && overview && overview.made.every((x, i) => x === made[i])) layout = overview.layout;
+    else {
+      layout = layoutCanopy({ regions, nodes: opts.nodes }, { width: screen.width, height: screen.height, inset: screen.inset }, measure, {
+        focus,
+        areaBoost,
+        // Seeded from where the canopy is now, not from the old target: a running morph's cells then keep their
+        // order and do not pass through each other on the way to the new target.
+        previous: before,
+        params: opts.params,
+        more: strings.more,
+      });
+      if (plain) overview = { layout, made };
+    }
     if (focus && !layout.regions.some((r) => r.id === focus)) {
       // The focused region is gone (folded into a group, or no longer given): the camera leaves the lens too.
       // The host hears of it too: a group that only a lens made was announced by the click on it a moment ago.
