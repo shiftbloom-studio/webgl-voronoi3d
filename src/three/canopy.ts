@@ -7,11 +7,11 @@ import * as THREE from "three";
 import { fitZoom } from "../core/camera.js";
 import { type Violation, checkFrame, checkGuarantees, leafRing, titleScale } from "../core/check.js";
 import { type Vec2, contains, polyArea } from "../core/geometry.js";
-import { LENS_LIST, layoutCanopy, regionNeighbours, resolveParams } from "../core/layout.js";
+import { LENS_LIST, LENS_ZOOM, layoutCanopy, lensFit, regionNeighbours, resolveParams } from "../core/layout.js";
 import { type CanopyFrame, frameOf, interpolateLayout, layoutAt } from "../core/morph.js";
 import { MORPH, bloomEase, regrowOf, searchBoost } from "../core/motion.js";
 import { type CorridorGraph, type RhizomeLayout, corridorGraph, routeRhizome } from "../core/rhizome.js";
-import type { CanopyLayout, HubInput, Inset, LeafLayout, LinkInput, Measure, NodeInput, Params, RegionInput, TuftLayout } from "../core/types.js";
+import type { BuildingLayout, CanopyLayout, HubInput, Inset, LeafLayout, LinkInput, Measure, NodeInput, Params, RegionInput, TuftLayout } from "../core/types.js";
 import { OutlineTree, type TreeItem } from "./a11y.js";
 import {
   type CrownBuffers,
@@ -31,8 +31,12 @@ import { DEFAULT_STRINGS, type Strings, type Theme, canvasMeasure, resolveTheme 
 import { DEFAULT_VIEW, type Projection, type Screen, type View, clampView, projection, safeRect, toPlan, toScreen, viewOn, zoomAt } from "./view.js";
 
 export interface CanopyHit {
-  type: "node" | "region" | "hub";
+  type: "node" | "region" | "hub" | "building";
   id: string;
+  /** Building hits only: the top-level region the building stands in. */
+  region?: string;
+  /** Building hits only: the topic (quarter) it stands on. */
+  quarter?: string;
 }
 
 export type Highlight = Map<string, number> | Set<string> | null;
@@ -82,7 +86,7 @@ export interface Canopy {
   readonly rhizome: RhizomeLayout | null;
   /** The guarantee check over a sweep of permitted views for the current layout: [] when nothing can hide anything. */
   checkGuarantees(): Violation[];
-  /** Screen position (px, relative to the container) of a node, region or topic; null when unknown. */
+  /** Screen position (px, relative to the container) of a node, region, topic, building or hub; null when unknown. */
   screenOf(id: string): { x: number; y: number } | null;
   dispose(): void;
 }
@@ -91,7 +95,6 @@ const TAU_MS = 120;
 const DIM = 0.78;
 /** The lens: opacity of the other regions' veil, and how far the camera may move in on the focused region. */
 const VEIL = 0.4;
-const LENS_ZOOM = 2.4;
 
 export function createCanopy(container: HTMLElement, initial: CanopyOptions): Canopy {
   let opts: CanopyOptions = { ...initial };
@@ -154,7 +157,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
         // Hubs live below ground: take the view down so the chosen one shows.
         if (depthTarget < 0.5) setDepth(1);
         selectHub(item.id);
-      } else if (item.type !== "below") setFocus(item.type === "region" ? item.id : item.region);
+      } else if (item.type !== "below") setFocus(item.type === "region" ? item.id : item.region); // a topic or a building opens its region
     },
     onEscape: () => escape(),
     belowLabel: strings.belowGround,
@@ -215,8 +218,10 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
 
   interface Label {
     el: HTMLDivElement;
-    kind: "title" | "topic" | "hub";
+    kind: "title" | "topic" | "building" | "hub";
     id: string;
+    /** Topic and building names: the tuft they belong to. */
+    tuft?: string;
     at: [number, number, number];
     /** Titles: where they go below ground (the trunk base), with the room of the footprint there. */
     ground?: [number, number, number];
@@ -444,18 +449,23 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
   }
 
   function screenOfNode(id: string): { x: number; y: number } | null {
-    const lf = tuftOfNode(id)?.leaves.find((l) => l.node === id);
+    const lf = carrierOf(id)?.leaf;
     if (!lf) return null;
     const at = leafAt(lf);
     const [x, y] = toScreen(currentProjection(), at[0], at[1], at[2]);
     return { x, y };
   }
 
+  /** Every leaf of a region: those on its tufts and those on the buildings that stand on them. */
+  function leavesIn(region: string): LeafLayout[] {
+    if (!layout) return [];
+    return [...layout.tufts.filter((t) => t.region === region).flatMap((t) => t.leaves), ...layout.buildings.filter((b) => b.region === region).flatMap((b) => b.leaves)];
+  }
+
   /** The notes a focused region's heart lists: its most important ones, by rank. */
   function listedNotes(region: string): NodeInput[] {
-    return (layout?.tufts ?? [])
-      .filter((t) => t.region === region)
-      .flatMap((t) => t.leaves.map((l) => nodes.get(l.node)))
+    return leavesIn(region)
+      .map((l) => nodes.get(l.node))
       .filter((n): n is NodeInput => Boolean(n) && n!.state !== "fallen" && n!.state !== "muted" && n!.shape !== "seed")
       .sort((a, b) => (b.rank ?? 0.5) - (a.rank ?? 0.5) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
       .slice(0, LENS_LIST.max);
@@ -483,10 +493,13 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
       return;
     }
     const frame = frameOf(layout);
-    lensCrown = crownBuffers({ k: 0, regions: frame.regions.filter((x) => x.id === r.id), tufts: frame.tufts.filter((t) => t.region === r.id) }, layout.params, theme);
+    lensCrown = crownBuffers(
+      { k: 0, regions: frame.regions.filter((x) => x.id === r.id), tufts: frame.tufts.filter((t) => t.region === r.id), buildings: frame.buildings.filter((b) => b.region === r.id) },
+      layout.params,
+      theme,
+    );
     world.add(lensCrown.mesh, lensCrown.lines);
-    const mine = layout.tufts.filter((t) => t.region === r.id);
-    lensNodes = new Set(mine.flatMap((t) => t.leaves.map((l) => l.node)));
+    lensNodes = new Set(leavesIn(r.id).map((l) => l.node));
     // Roots: this region's runners, from its trunk base along the corridors to every hub it shares, drawn in full.
     const mineRunners = (rhizome?.runners ?? []).filter((x) => x.region === r.id);
     lensHubs = new Set(mineRunners.map((x) => x.hub));
@@ -570,7 +583,18 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
       el.style.cssText = `${base};font:${theme.fonts.topic};line-height:18px;letter-spacing:.08em;color:${theme.ink};opacity:0`;
       el.textContent = t.label;
       labelLayer.appendChild(el);
-      labels.push({ el, kind: "topic", id: t.id, at: [t.crown.c[0], t.crown.height, t.crown.c[1]], size: t.labelSize, room: 0, need: t.labelZoom });
+      // On a quarter that carries buildings the name sits on the plaza.
+      const c = t.city ? t.city.plaza.c : t.crown.c;
+      labels.push({ el, kind: "topic", id: t.id, tuft: t.id, at: [c[0], t.crown.height, c[1]], size: t.labelSize, room: 0, need: t.labelZoom });
+    }
+    for (const b of layout.buildings) {
+      if (!b.label || !b.labelSize || !Number.isFinite(b.labelZoom)) continue;
+      const el = document.createElement("div");
+      el.dataset.building = b.id;
+      el.style.cssText = `${base};font:${theme.fonts.building ?? theme.fonts.topic};line-height:16px;letter-spacing:.06em;color:${theme.ink};opacity:0`;
+      el.textContent = b.label;
+      labelLayer.appendChild(el);
+      labels.push({ el, kind: "building", id: b.id, tuft: b.tuft, at: [b.block.c[0], b.base + b.block.roofHeight, b.block.c[1]], size: b.labelSize, room: 0, need: b.labelZoom });
     }
     const placed = new Map((rhizome?.hubs ?? []).map((h) => [h.id, h]));
     for (const h of under?.hubs ?? []) {
@@ -607,7 +631,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
   }
 
   function placeLabels(pr: Projection) {
-    // Mid-morph, titles ride on the hearts of the frame on screen; topic names wait for the new layout.
+    // Mid-morph, titles ride on the hearts of the frame on screen; names of topics and buildings wait for the new layout.
     const hearts = shown ? new Map(shown.regions.map((r) => [r.id, r.heart])) : null;
     // Below the middle of the dial the titles move to the trunk bases on the ground, on a paper pill.
     const below = depth > 0.5;
@@ -627,7 +651,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
       let [x, y] = toScreen(pr, at[0], at[1], at[2]);
       let scale = 1;
       // In the lens, everything outside the focused region steps back with its veil.
-      const away = lensCrown && !below && (l.kind === "title" ? l.id !== focus : !lensTufts().has(l.id));
+      const away = lensCrown && !below && (l.kind === "title" ? l.id !== focus : !lensTufts().has(l.tuft ?? l.id));
       if (l.kind === "title") {
         scale = titleScale(room, pr.z, l.size.width, l.size.height, view.tilt);
         // A title with a reading list under it shrinks back to its base size when the list needs the room.
@@ -850,16 +874,20 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
   /** World position of a node's leaf, and the stations of its way down: tuft base, fork, trunk base. */
   function wayDown(id: string): { leaf: [number, number, number]; tuft: string; region: string; stations: [number, number, number][] } | null {
     if (!layout) return null;
-    const t = tuftOfNode(id);
-    const lf = t?.leaves.find((l) => l.node === id);
+    const on = carrierOf(id);
+    const t = on?.tuft;
+    const lf = on?.leaf;
     const r = t && layout.regions.find((x) => x.id === t.region);
-    if (!t || !lf || !r) return null;
+    if (!on || !t || !lf || !r) return null;
     const g = -layout.params.trunk;
+    // A leaf on a building goes down through its block to the table first.
+    const b = on.building;
     return {
       leaf: leafAt(lf),
       tuft: t.id,
       region: r.id,
       stations: [
+        ...(b ? [[b.block.c[0], b.base, b.block.c[1]] as [number, number, number]] : []),
         [t.crown.c[0], -layout.params.skirt, t.crown.c[1]],
         [r.c[0], g + layout.params.trunk * 0.5, r.c[1]],
         [r.c[0], g, r.c[1]],
@@ -913,9 +941,9 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     ring.setAttribute("d", `M${pts.map((p) => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join("L")}Z`);
   }
 
-  function nodeItem(id: string): TreeItem | null {
-    const t = tuftOfNode(id);
-    return t ? { type: "node", id, region: t.region, tuft: t.id } : null;
+  function nodeItem(id: string): Extract<TreeItem, { type: "node" }> | null {
+    const on = carrierOf(id);
+    return on ? { type: "node", id, region: on.tuft.region, tuft: on.tuft.id, ...(on.building ? { building: on.building.id } : {}) } : null;
   }
 
   function outline(item: TreeItem, pr: Projection): Vec2[] | null {
@@ -930,8 +958,14 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     if (item.type === "region") return layout.regions.find((r) => r.id === item.id)?.poly.map((q) => toScreen(pr, q[0], 0, q[1])) ?? null;
     if (item.type === "below") return null;
     if (item.type === "topic") return layout.tufts.find((t) => t.id === item.id)?.poly.map((q) => toScreen(pr, q[0], 0, q[1])) ?? null;
-    const t = layout.tufts.find((x) => x.id === item.tuft);
-    const lf = t?.leaves.find((l) => l.node === item.id);
+    if (item.type === "building") {
+      // The footprint, on the table the building stands on.
+      const b = layout.buildings.find((x) => x.id === item.id);
+      return b?.poly.map((q) => toScreen(pr, q[0], b.base, q[1])) ?? null;
+    }
+    const on = carrierOf(item.id);
+    const t = on?.building ?? on?.tuft;
+    const lf = on?.leaf;
     if (!t || !lf) return null;
     if (!grown(nodes.get(lf.node))) return null;
     if (nodes.get(lf.node)?.state === "fallen") {
@@ -952,11 +986,46 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
   }
 
   // ---------------------------------------------------------------- picking
-  function tuftOfNode(id: string): TuftLayout | null {
-    return layout?.tufts.find((t) => t.leaves.some((l) => l.node === id)) ?? null;
+  /** What carries a node's leaf: its tuft, and the building on that tuft when it sits on one. */
+  interface Carrier {
+    tuft: TuftLayout;
+    building?: BuildingLayout;
+    leaf: LeafLayout;
+  }
+  let carriers: { of: CanopyLayout | null; nodes: Map<string, Carrier>; onTuft: Map<string, BuildingLayout[]> } = { of: null, nodes: new Map(), onTuft: new Map() };
+  /** Looked up once per layout: with thousands of leaves, a search through every tuft per question is too slow. */
+  function carrierIndex() {
+    if (carriers.of !== layout) {
+      const index = new Map<string, Carrier>();
+      const onTuft = new Map<string, BuildingLayout[]>();
+      const tuftById = new Map((layout?.tufts ?? []).map((t) => [t.id, t]));
+      for (const t of layout?.tufts ?? []) for (const leaf of t.leaves) index.set(leaf.node, { tuft: t, leaf });
+      for (const b of layout?.buildings ?? []) {
+        const tuft = tuftById.get(b.tuft);
+        if (!tuft) continue;
+        (onTuft.get(b.tuft) ?? onTuft.set(b.tuft, []).get(b.tuft)!).push(b);
+        for (const leaf of b.leaves) index.set(leaf.node, { tuft, building: b, leaf });
+      }
+      carriers = { of: layout, nodes: index, onTuft };
+    }
+    return carriers;
+  }
+  const carrierOf = (id: string): Carrier | null => carrierIndex().nodes.get(id) ?? null;
+
+  /** Where the view ray through a screen point meets the plane at height h, as a plan point. */
+  function planAt(pr: Projection, sx: number, sy: number, h: number): Vec2 {
+    const q = toPlan(pr, sx, sy);
+    const d = pr.basis.d;
+    return [q[0] + (d[0] * h) / d[1], q[1] + (d[2] * h) / d[1]];
   }
 
-  type Pick = { type: "node"; id: string; region: string } | { type: "tuft"; id: string; region: string } | { type: "heart"; region: string } | { type: "hub"; id: string } | null;
+  type Pick =
+    | { type: "node"; id: string; region: string }
+    | { type: "tuft"; id: string; region: string }
+    | { type: "building"; id: string; tuft: string; region: string }
+    | { type: "heart"; region: string }
+    | { type: "hub"; id: string }
+    | null;
 
   function pick(sx: number, sy: number, touch: boolean): Pick {
     if (!layout) return null;
@@ -974,7 +1043,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
       // Fallen leaves lie on the ground: below ground they can be picked there.
       let leaf: { id: string; region: string } | null = null;
       let leafD = touch ? 22 : 14;
-      for (const t of layout.tufts)
+      for (const t of [...layout.tufts, ...layout.buildings])
         for (const lf of t.leaves) {
           const n = nodes.get(lf.node);
           if (n?.state !== "fallen" || !grown(n)) continue;
@@ -991,14 +1060,20 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
       const radius = touch ? 22 : 14;
       let best: string | null = null;
       let bestD = radius;
-      for (const lf of t.leaves) {
-        const n = nodes.get(lf.node);
-        if (n?.state === "fallen" || !grown(n)) continue;
-        const s = toScreen(pr, lf.p[0], lf.y, lf.p[1]);
-        const d = Math.hypot(s[0] - sx, s[1] - sy);
-        if (d < bestD) [best, bestD] = [lf.node, d];
+      const blocks = carrierIndex().onTuft.get(t.id) ?? [];
+      for (const on of [t, ...blocks]) {
+        for (const lf of on.leaves) {
+          const n = nodes.get(lf.node);
+          if (n?.state === "fallen" || !grown(n)) continue;
+          const s = toScreen(pr, lf.p[0], lf.y, lf.p[1]);
+          const d = Math.hypot(s[0] - sx, s[1] - sy);
+          if (d < bestD) [best, bestD] = [lf.node, d];
+        }
       }
-      return best ? { type: "node", id: best, region: t.region } : { type: "tuft", id: t.id, region: t.region };
+      if (best) return { type: "node", id: best, region: t.region };
+      // No leaf under the pointer: a building, where the view ray meets it about halfway up, or the quarter itself.
+      for (const b of blocks) if (contains(b.poly, planAt(pr, sx, sy, b.base + b.block.roofHeight / 2))) return { type: "building", id: b.id, tuft: t.id, region: t.region };
+      return { type: "tuft", id: t.id, region: t.region };
     }
     for (const r of layout.regions) {
       if (contains(r.heart.poly, q)) return { type: "heart", region: r.id };
@@ -1031,10 +1106,10 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     buildRoutes();
     if (id) {
       const n = nodes.get(id);
-      const t = tuftOfNode(id);
-      const r = layout?.regions.find((x) => x.id === t?.region);
+      const item = nodeItem(id);
+      const r = layout?.regions.find((x) => x.id === item?.region);
       if (n && r) live.textContent = strings.nodeSummary(n.label ?? n.id, r.label);
-      if (t) tree.reveal({ type: "node", id, region: t.region, tuft: t.id });
+      if (item) tree.reveal(item);
     }
     paintLeaves();
   }
@@ -1066,8 +1141,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     // below it. Zoomed so the region and the ground under it fill the safe rectangle.
     const p = layout.params;
     tiltBeforeLens ??= target.tilt;
-    const extent = Math.max(...r.poly.map((q) => Math.hypot(q[0] - r.c[0], q[1] - r.c[1])));
-    const fit = (p.bedRadius * 0.95) / (extent + p.trunk * 0.35);
+    const fit = lensFit(p, r.poly, r.c);
     const need = Math.max(1, ...layout.tufts.filter((t) => t.region === r.id && t.label && Number.isFinite(t.labelZoom)).map((t) => t.labelZoom));
     // The whole region stays in view: topic names that need more than a little past that wait for the zoom.
     const zoom = Math.min(LENS_ZOOM, Math.max(1, Math.min(Math.max(fit, need * 1.002), fit * 1.12)));
@@ -1111,13 +1185,17 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
 
   function fly(id: string) {
     if (!layout) return;
-    const t = tuftOfNode(id) ?? layout.tufts.find((x) => x.id === id) ?? null;
-    if (!t) return;
+    // A node flies to what carries it: its building when it sits on one, else its tuft.
+    const on = carrierOf(id);
+    const b = on?.building ?? layout.buildings.find((x) => x.id === id) ?? null;
+    const t = on?.tuft ?? layout.tufts.find((x) => x.id === id) ?? null;
+    const at = b ? { c: b.block.c, r: b.block.r, h: b.base + b.block.roofHeight } : t ? { c: t.crown.c, r: t.crown.r, h: t.crown.height } : null;
+    if (!at) return;
     const safe = safeRect(screen);
     const p = layout.params;
-    // The tuft fills a third of the safe rectangle.
-    const zoom = Math.min(safe.w, safe.h) / 3 / (2 * t.crown.r * fitZoom({ width: safe.w, height: safe.h }, target.tilt, p));
-    setTarget(viewOn(target, screen, p, t.crown.c[0], t.crown.height, t.crown.c[1], zoom));
+    // The tuft or the building fills a third of the safe rectangle.
+    const zoom = Math.min(safe.w, safe.h) / 3 / (2 * at.r * fitZoom({ width: safe.w, height: safe.h }, target.tilt, p));
+    setTarget(viewOn(target, screen, p, at.c[0], at.h, at.c[1], zoom));
   }
 
   function step(dx: number, dy: number) {
@@ -1222,14 +1300,20 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
   canvas.addEventListener("dblclick", (e) => {
     const at = local(e);
     const hit = pick(at.x, at.y, false);
-    if (hit?.type === "node") fly(hit.id);
+    if (hit?.type === "node" || hit?.type === "building") fly(hit.id);
     else if (hit?.type === "tuft" && hit.id) fly(hit.id);
   });
 
   function hoverAt(x: number, y: number, touch: boolean) {
     const hit = pick(x, y, touch);
     const next: CanopyHit | null =
-      hit?.type === "node" || hit?.type === "hub" ? { type: hit.type, id: hit.id } : hit?.type === "heart" ? { type: "region", id: hit.region } : null;
+      hit?.type === "node" || hit?.type === "hub"
+        ? { type: hit.type, id: hit.id }
+        : hit?.type === "building"
+          ? { type: "building", id: hit.id, region: hit.region, quarter: hit.tuft }
+          : hit?.type === "heart"
+            ? { type: "region", id: hit.region }
+            : null;
     if (next?.id === hover?.id && next?.type === hover?.type) return;
     hover = next;
     canvas.style.cursor = next ? "pointer" : "";
@@ -1448,12 +1532,13 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     screenOf(id) {
       if (!layout) return null;
       const pr = currentProjection();
-      const t = tuftOfNode(id);
-      const lf = t?.leaves.find((l) => l.node === id);
+      const lf = carrierOf(id)?.leaf;
       if (lf) {
         const at = leafAt(lf);
         return xy(toScreen(pr, at[0], at[1], at[2]));
       }
+      const b = layout.buildings.find((x) => x.id === id);
+      if (b) return xy(toScreen(pr, b.block.c[0], b.base + b.block.roofHeight, b.block.c[1]));
       const r = layout.regions.find((x) => x.id === id);
       if (r) return xy(toScreen(pr, r.heart.c[0], 0, r.heart.c[1]));
       const hub = under?.hubs.find((x) => x.id === id);

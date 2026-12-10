@@ -14,6 +14,13 @@ export interface Facet extends Edge {
   /** The face in plan: a convex polygon. */
   poly: Polygon;
   index: number;
+  /** Blocks only: height of the face at its outer side (a crown's faces start at 0). */
+  base?: number;
+  /** Blocks only: how far the face reaches in from its outer side. */
+  width?: number;
+  /** Blocks only: which body of the block the face belongs to, and which of its rings, counted from the rim. */
+  part?: number;
+  ring?: number;
 }
 
 export interface Crown {
@@ -34,6 +41,29 @@ export interface CrownOptions {
   /** Sloped ring as a share of the inradius, at least and at most; the table gets the rest. */
   minRing?: number;
   maxRing?: number;
+  /** Table radius as a share of the inradius, instead of `tableRadius` (a quarter that carries buildings). */
+  tableShare?: number;
+}
+
+/**
+ * The ring of width `d0` along the rim of the convex polygon P, cut into one face per side: the part of the
+ * ring that is closer to that side than to any other. A side whose face is empty is left out.
+ */
+export function ringFaces(P: Polygon, d0: number): { edge: Edge; poly: Polygon }[] {
+  const edges = polyEdges(P);
+  const out: { edge: Edge; poly: Polygon }[] = [];
+  edges.forEach((e, j) => {
+    const dj = e.nx * e.a[0] + e.ny * e.a[1];
+    // Not past the inner edge of the ring, and closer to side j than to any other side.
+    let F = clipHalf(P, e.nx, e.ny, dj + d0);
+    for (let k = 0; k < edges.length && F.length; k++) {
+      if (k === j) continue;
+      const o = edges[k]!;
+      F = clipHalf(F, e.nx - o.nx, e.ny - o.ny, dj - (o.nx * o.a[0] + o.ny * o.a[1]));
+    }
+    if (F.length && Math.abs(polyArea(F)) > 1e-9) out.push({ edge: e, poly: F });
+  });
+  return out;
 }
 
 /**
@@ -42,23 +72,12 @@ export interface CrownOptions {
  * disc of `tableRadius` around the incircle centre however long and thin the cell is.
  * facets[j] is the part of the roof that rises from one rim side; a side whose face is empty has none.
  */
-export function crown(P: Polygon, slopeRad: number, tableRadius: number, { minRing = 0.25, maxRing = 0.86 }: CrownOptions = {}): Crown {
+export function crown(P: Polygon, slopeRad: number, tableRadius: number, { minRing = 0.25, maxRing = 0.86, tableShare }: CrownOptions = {}): Crown {
   const { c, r } = incircle(P);
-  const d0 = Math.min(maxRing * r, Math.max(minRing * r, r - tableRadius));
+  const d0 = Math.min(maxRing * r, Math.max(minRing * r, r - (tableShare === undefined ? tableRadius : tableShare * r)));
   const tan = Math.tan(slopeRad);
-  const edges = polyEdges(P);
   const facets: Facet[] = [];
-  edges.forEach((e, j) => {
-    const dj = e.nx * e.a[0] + e.ny * e.a[1];
-    // Not past the table, and closer to side j than to any other side.
-    let F = clipHalf(P, e.nx, e.ny, dj + d0);
-    for (let k = 0; k < edges.length && F.length; k++) {
-      if (k === j) continue;
-      const o = edges[k]!;
-      F = clipHalf(F, e.nx - o.nx, e.ny - o.ny, dj - (o.nx * o.a[0] + o.ny * o.a[1]));
-    }
-    if (F.length && Math.abs(polyArea(F)) > 1e-9) facets.push({ ...e, tx: (e.b[0] - e.a[0]) / e.len, ty: (e.b[1] - e.a[1]) / e.len, slope: tan, poly: F, index: facets.length });
-  });
+  for (const { edge: e, poly: F } of ringFaces(P, d0)) facets.push({ ...e, tx: (e.b[0] - e.a[0]) / e.len, ty: (e.b[1] - e.a[1]) / e.len, slope: tan, poly: F, index: facets.length });
   return { P, c, r, d0, tan, height: tan * d0, table: insetPoly(P, d0), tableRadius: r - d0, facets };
 }
 
@@ -86,17 +105,24 @@ export interface LeafOptions {
  * A slot is kept only if the whole leaf ellipse lies inside its face, so leaves are disjoint patches of
  * the crown surface and can never overlap on screen. Sorted from the table outward.
  */
-export function leafSlots(cr: Crown, pitch: number, { aspect = 1.45, fill = 0.9 }: LeafOptions = {}): LeafSlot[] {
+export function leafSlots(cr: Crown, pitch: number, opts: LeafOptions = {}): LeafSlot[] {
+  const slots = ringSlots(cr.facets, cr.d0, pitch, opts);
+  slots.sort((x, y) => x.row - y.row || x.facet - y.facet);
+  return slots;
+}
+
+/** Leaf slots on the faces of one ring of width `d0`, row 0 next to its inner edge. Not sorted. */
+export function ringSlots(facets: readonly Facet[], d0: number, pitch: number, { aspect = 1.45, fill = 0.9 }: LeafOptions = {}): LeafSlot[] {
   const pr = pitch * aspect;
   const pt = pitch;
   const a = pr * fill;
   const b = pt * fill;
   const slots: LeafSlot[] = [];
-  for (const f of cr.facets) {
+  for (const f of facets) {
     const fe = polyEdges(f.poly);
     for (let m = 0; ; m++) {
       // Row 0 is next to the table.
-      const delta = cr.d0 - (m + 0.5) * pr - pr * 0.08;
+      const delta = d0 - (m + 0.5) * pr - pr * 0.08;
       if (delta < a / 2) break;
       const ox = f.a[0] + f.nx * delta;
       const oy = f.a[1] + f.ny * delta;
@@ -133,26 +159,30 @@ export function leafSlots(cr: Crown, pitch: number, { aspect = 1.45, fill = 0.9 
       }
     }
   }
-  slots.sort((x, y) => x.row - y.row || x.facet - y.facet);
   return slots;
 }
 
 /** The largest pitch at which the crown still has room for n leaves. */
 export function fitPitch(cr: Crown, n: number, opts?: LeafOptions): { pitch: number; slots: LeafSlot[] } {
-  if (n <= 0) return { pitch: cr.r, slots: [] };
   const ring = Math.abs(polyArea(cr.P)) - (cr.table.length ? Math.abs(polyArea(cr.table)) : 0);
-  const guess = Math.sqrt(ring / (n * (opts?.aspect ?? 1.45)));
+  return fitSlots((pitch) => leafSlots(cr, pitch, opts), n, ring, cr.r, opts);
+}
+
+/** The largest pitch at which `slotsAt` still gives n slots, for a surface of about `area` inside a cell of inradius `r`. */
+export function fitSlots<S>(slotsAt: (pitch: number) => S[], n: number, area: number, r: number, opts?: LeafOptions): { pitch: number; slots: S[] } {
+  if (n <= 0) return { pitch: r, slots: [] };
+  const guess = Math.sqrt(area / (n * (opts?.aspect ?? 1.45)));
   let lo = guess * 0.25;
   let hi = guess * 1.3;
-  while (leafSlots(cr, lo, opts).length < n && lo > guess * 0.01) lo *= 0.6;
-  while (leafSlots(cr, hi, opts).length >= n && hi < cr.r * 2) {
+  while (slotsAt(lo).length < n && lo > guess * 0.01) lo *= 0.6;
+  while (slotsAt(hi).length >= n && hi < r * 2) {
     lo = hi;
     hi *= 1.4;
   }
   for (let i = 0; i < 16; i++) {
     const mid = (lo + hi) / 2;
-    if (leafSlots(cr, mid, opts).length >= n) lo = mid;
+    if (slotsAt(mid).length >= n) lo = mid;
     else hi = mid;
   }
-  return { pitch: lo, slots: leafSlots(cr, lo, opts) };
+  return { pitch: lo, slots: slotsAt(lo) };
 }

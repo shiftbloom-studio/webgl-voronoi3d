@@ -4,9 +4,11 @@
 // Deterministic: the same input gives the same layout; ties are broken by id.
 
 import { DEG, fitZoom, guaranteeHolds, labelDisc } from "./camera.js";
+import { BUILDING_FORMS, type BlockSlot, blockHeight, fitBlock, formFor } from "./block.js";
+import { CITY_RING, blockOn } from "./city.js";
 import { crown, crownHeight, fitPitch } from "./crown.js";
 import { type Polygon, type Treemap, type Vec2, incircle, insetPoly, polyArea, reach, regularPolygon, solveTreemap, spiralSites } from "./geometry.js";
-import type { CanopyLayout, LayoutOptions, LeafLayout, Measure, NodeInput, Params, RegionInput, RegionLayout, TuftLayout, Viewport } from "./types.js";
+import type { BuildingLayout, CanopyLayout, LayoutOptions, LeafLayout, Measure, NodeInput, Params, RegionInput, RegionLayout, TuftLayout, Viewport } from "./types.js";
 
 export const DEFAULT_PARAMS: Params = {
   bedRadius: 100,
@@ -22,6 +24,9 @@ export const DEFAULT_PARAMS: Params = {
   maxRing: 0.86,
   leafAspect: 1.45,
   leafFill: 0.9,
+  gapBlock: 0.5,
+  blockHeight: 6,
+  buildingZoom: 6,
 };
 
 /** Full parameters; throws when slope + maxTilt would let one crown cover another. */
@@ -42,6 +47,18 @@ export const LENS_LIST = { max: 8, line: 17, width: 220 } as const;
 /** A focused region with this many notes or more takes the full lens share; fewer take less, down to half of it. */
 const LENS_FULL = 80;
 
+/** Room on a quarter: a node on a building takes this much of the room a node on the quarter's ring takes, and every building this much on top. */
+const CITY_NODE = 1.7;
+const CITY_PLOT = 3;
+
+/** How far the lens camera moves in on a region at least (x overview): until the region and the ground under it fill the safe rectangle. */
+export function lensFit(p: Pick<Params, "bedRadius" | "trunk">, poly: Polygon, c: Vec2): number {
+  const extent = Math.max(...poly.map((q) => Math.hypot(q[0] - c[0], q[1] - c[1])));
+  return (p.bedRadius * 0.95) / (extent + p.trunk * 0.35);
+}
+/** The lens camera never moves in further than this on its own. */
+export const LENS_ZOOM = 2.4;
+
 const byId = (a: { id: string }, b: { id: string }) => Number(a.id > b.id) - Number(a.id < b.id);
 
 interface Top {
@@ -50,10 +67,10 @@ interface Top {
   members: string[] | null;
 }
 
-/** Regions resolved to two levels, and every node mapped to the region it is drawn in. */
+/** Regions resolved to three levels (district, quarter, building), and every node mapped to the one it is drawn on. */
 function prepare(regions: RegionInput[], nodes: NodeInput[]) {
   const ids = new Map(regions.map((r) => [r.id, r]));
-  // Deeper levels fold into their level-2 ancestor; unknown parents make a region top-level.
+  // Level 3 is a building on its quarter; deeper levels fold into that building. Unknown parents make a region top-level.
   const levelOf = (r: RegionInput): RegionInput[] => {
     const chain = [r];
     let cur = r;
@@ -68,6 +85,8 @@ function prepare(regions: RegionInput[], nodes: NodeInput[]) {
   const top: Top[] = [];
   const topIndex = new Map<string, Top>();
   const drawnIn = new Map<string, string>();
+  /** Quarter id -> its buildings. */
+  const buildingsOf = new Map<string, RegionInput[]>();
   for (const r of [...regions].sort(byId)) {
     const chain = levelOf(r);
     if (chain.length === 1) {
@@ -79,7 +98,12 @@ function prepare(regions: RegionInput[], nodes: NodeInput[]) {
   for (const r of [...regions].sort(byId)) {
     const chain = levelOf(r);
     if (chain.length === 2) topIndex.get(chain[0]!.id)!.children.push(r);
-    drawnIn.set(r.id, (chain[1] ?? chain[0]!).id);
+    if (chain.length === 3) {
+      const list = buildingsOf.get(chain[1]!.id);
+      if (list) list.push(r);
+      else buildingsOf.set(chain[1]!.id, [r]);
+    }
+    drawnIn.set(r.id, (chain[2] ?? chain[1] ?? chain[0]!).id);
   }
   const nodesOf = new Map<string, NodeInput[]>();
   const nodeRegion: Record<string, string> = {};
@@ -91,11 +115,19 @@ function prepare(regions: RegionInput[], nodes: NodeInput[]) {
     if (list) list.push(n);
     else nodesOf.set(region, [n]);
   }
-  return { top, nodesOf, nodeRegion };
+  return { top, nodesOf, nodeRegion, buildingsOf };
 }
 
 /** Folds the smallest top-level regions into one group region whose children are the folded regions. */
-function group(top: Top[], nodesOf: Map<string, NodeInput[]>, nodeRegion: Record<string, string>, count: (t: Top) => number, more: (n: number) => string, keep: string | null): Top[] {
+function group(
+  top: Top[],
+  nodesOf: Map<string, NodeInput[]>,
+  nodeRegion: Record<string, string>,
+  buildingsOf: Map<string, RegionInput[]>,
+  count: (t: Top) => number,
+  more: (n: number) => string,
+  keep: string | null,
+): Top[] {
   const existing = top.find((t) => t.members);
   // The region in the lens stays itself as long as anything else can be folded.
   const loose = top.filter((t) => !t.members && (t.input.id !== keep || top.length <= 2));
@@ -107,9 +139,12 @@ function group(top: Top[], nodesOf: Map<string, NodeInput[]>, nodeRegion: Record
   for (const t of take) {
     g.members!.push(t.input.id);
     g.children.push({ id: t.input.id, parent: g.input.id, label: t.input.label });
-    // Everything inside a folded region is drawn in its one tuft.
-    const all = [...(nodesOf.get(t.input.id) ?? []), ...t.children.flatMap((c) => nodesOf.get(c.id) ?? [])];
-    for (const c of t.children) nodesOf.delete(c.id);
+    // Everything inside a folded region is drawn in its one tuft, its buildings included.
+    const inside = t.children.flatMap((c) => [c, ...(buildingsOf.get(c.id) ?? [])]);
+    const all = [...(nodesOf.get(t.input.id) ?? []), ...inside.flatMap((c) => nodesOf.get(c.id) ?? [])];
+    if (inside.length > t.children.length) all.sort(byId);
+    for (const c of inside) nodesOf.delete(c.id);
+    for (const c of t.children) buildingsOf.delete(c.id);
     nodesOf.set(t.input.id, all);
     for (const n of all) nodeRegion[n.id] = t.input.id;
   }
@@ -122,8 +157,10 @@ export function layoutCanopy(input: { regions: RegionInput[]; nodes: NodeInput[]
   const more = options.more ?? ((n: number) => `${n} more`);
   const bed = regularPolygon(72, p.bedRadius);
   const bedArea = Math.abs(polyArea(bed));
-  const { top: prepared, nodesOf, nodeRegion } = prepare(input.regions, input.nodes);
-  const count = (t: Top) => t.children.reduce((s, c) => s + (nodesOf.get(c.id)?.length ?? 0), 0) + (nodesOf.get(t.input.id)?.length ?? 0);
+  const { top: prepared, nodesOf, nodeRegion, buildingsOf } = prepare(input.regions, input.nodes);
+  /** Nodes on the buildings of a quarter. */
+  const onBuildings = (id: string, from: Map<string, NodeInput[]> = nodesOf) => (buildingsOf.get(id) ?? []).reduce((s, b) => s + (from.get(b.id)?.length ?? 0), 0);
+  const count = (t: Top) => t.children.reduce((s, c) => s + (nodesOf.get(c.id)?.length ?? 0) + onBuildings(c.id), 0) + (nodesOf.get(t.input.id)?.length ?? 0);
   const share = (t: Top) => t.input.weight ?? count(t);
 
   const titleSize = (t: Top) => {
@@ -242,7 +279,7 @@ export function layoutCanopy(input: { regions: RegionInput[]; nodes: NodeInput[]
       break;
     }
     if (built || top.length <= 1) break;
-    top = group(top, nodesOf, nodeRegion, count, more, options.focus ?? null);
+    top = group(top, nodesOf, nodeRegion, buildingsOf, count, more, options.focus ?? null);
   }
   if (!built) {
     // One region that cannot hold its title at the overview zoom: the viewport is smaller than one title.
@@ -252,6 +289,9 @@ export function layoutCanopy(input: { regions: RegionInput[]; nodes: NodeInput[]
   function buildRegions(top: Top[], { solved, sizes, discs }: { solved: Treemap; sizes: { width: number; height: number }[]; discs: number[] }, force = false, lens = true) {
     const regions: RegionLayout[] = [];
     const tufts: TuftLayout[] = [];
+    const buildings: BuildingLayout[] = [];
+    /** Nodes of buildings that could not be drawn, and the quarter that took them. */
+    const moved: [string, string][] = [];
     // Building deals nodes into tufts; a rejected build must leave the shared map as it was.
     const local = new Map(nodesOf);
     let failed = false;
@@ -264,9 +304,14 @@ export function layoutCanopy(input: { regions: RegionInput[]; nodes: NodeInput[]
       const promised = focused ? 1 : p.focusZoom;
       const circle = incircle(poly);
       let children = t.children.map((c) => ({ id: c.id, label: c.label }));
-      if (t.members && children.length < 3) {
-        // A group always names its members (3.8): with fewer than three, empty unnamed tufts fill the ring.
+      const city = (id: string) => buildingsOf.get(id) ?? [];
+      const hasCity = t.children.some((c) => city(c.id).length > 0);
+      if ((t.members || hasCity) && children.length < 3) {
+        // A group always names its members (3.8), and quarters with buildings stay themselves: with fewer than
+        // three, unnamed tufts fill the ring. The region's own nodes go to the first of them.
         for (let k = children.length; k < 3; k++) children.push({ id: `${r.id}/~${k}`, label: "" });
+        const own = local.get(r.id);
+        if (hasCity && own?.length) local.set(children.at(-1)!.id, own);
       } else if (children.length < 3) {
         // Too few topics to surround a heart: the nodes are dealt into three unnamed tufts by rank, so every region has the same build.
         const all = [...(local.get(r.id) ?? []), ...children.flatMap((c) => local.get(c.id) ?? [])].sort((a, b) => (b.rank ?? 0) - (a.rank ?? 0) || byId(a, b));
@@ -280,7 +325,8 @@ export function layoutCanopy(input: { regions: RegionInput[]; nodes: NodeInput[]
       } else if (local.get(r.id)?.length) {
         // Nodes on a region that has topics go to its smallest topic.
         const own = local.get(r.id)!;
-        const smallest = [...children].sort((a, b) => (local.get(a.id)?.length ?? 0) - (local.get(b.id)?.length ?? 0) || byId(a, b))[0]!;
+        const size = (id: string) => (local.get(id)?.length ?? 0) + onBuildings(id, local);
+        const smallest = [...children].sort((a, b) => size(a.id) - size(b.id) || byId(a, b))[0]!;
         local.set(smallest.id, [...(local.get(smallest.id) ?? []), ...own]);
       }
       const heartNeed = discs[i]!;
@@ -288,7 +334,7 @@ export function layoutCanopy(input: { regions: RegionInput[]; nodes: NodeInput[]
       // In the lens the heart also holds a reading list of the region's notes under its title: room for the title
       // and the list it will show, at most a third of the region so the tufts keep theirs.
       if (focused) {
-        const listed = [...(local.get(r.id) ?? []), ...children.flatMap((c) => local.get(c.id) ?? [])]
+        const listed = [...(local.get(r.id) ?? []), ...children.flatMap((c) => [...(local.get(c.id) ?? []), ...city(c.id).flatMap((b) => local.get(b.id) ?? [])])]
           .filter((n) => n.state !== "fallen" && n.state !== "muted" && n.shape !== "seed")
           .sort((a, b) => (b.rank ?? 0.5) - (a.rank ?? 0.5) || byId(a, b))
           .slice(0, LENS_LIST.max);
@@ -299,7 +345,9 @@ export function layoutCanopy(input: { regions: RegionInput[]; nodes: NodeInput[]
           heartTarget = Math.max(heartTarget, Math.min(Math.PI * disc * disc * 1.3, Math.abs(polyArea(poly)) / 3));
         }
       }
-      const childCounts = children.map((c) => (local.get(c.id)?.length ?? 0) + 2);
+      // The lens camera moves in on the region, so a name on a plaza has that much more room than at the overview zoom.
+      const plazaZoom = focused ? Math.min(LENS_ZOOM, Math.max(1, lensFit(p, poly, circle.c))) * 0.98 : 1;
+      const childCounts = children.map((c) => (local.get(c.id)?.length ?? 0) + 2 + city(c.id).reduce((s, b) => s + CITY_NODE * (local.get(b.id)?.length ?? 0) + CITY_PLOT, 0));
       const labelSizes = children.map((c) => (c.label ? measure(c.label, "topic") : null));
       const tableNeed = labelSizes.map((m) => (m ? labelDisc(m.width, m.height, viewport, promised, p) * 1.05 : 0));
       const boost = children.map(() => 1);
@@ -332,7 +380,8 @@ export function layoutCanopy(input: { regions: RegionInput[]; nodes: NodeInput[]
           children.forEach((c, k) => {
             if (!c.label) return;
             const tp = insetPoly(sub!.cells[k + 1]!, p.gapTuft / 2);
-            const have = tp.length >= 3 ? incircle(tp).r * 0.75 : 0;
+            // A quarter with buildings holds its name on a plaza, which is only a part of its table.
+            const have = tp.length >= 3 ? incircle(tp).r * (city(c.id).length ? 0.45 * plazaZoom : 0.75) : 0;
             if (have < tableNeed[k]!) {
               boost[k]! *= have > 0 ? Math.min(1.6, Math.max(1.08, (tableNeed[k]! / have) ** 2 * 1.06)) : 1.6;
               tight = true;
@@ -341,7 +390,30 @@ export function layoutCanopy(input: { regions: RegionInput[]; nodes: NodeInput[]
         }
         if (!tight) break;
       }
-      const made = children.map((c, k) => makeTuft(c.id, r.id, c.label, labelSizes[k]!, insetPoly(sub!.cells[k + 1]!, p.gapTuft / 2), tableNeed[k]!, promised, local.get(c.id) ?? [], p));
+      const made = children.map((c, k) => {
+        const cell = insetPoly(sub!.cells[k + 1]!, p.gapTuft / 2);
+        const blocks = city(c.id);
+        if (!blocks.length || cell.length < 3) {
+          // A quarter squeezed to nothing has no table to build on: its buildings' nodes count as its own (and fail the build).
+          const nodes = blocks.length ? [...(local.get(c.id) ?? []), ...blocks.flatMap((b) => local.get(b.id) ?? [])] : (local.get(c.id) ?? []);
+          return makeTuft(c.id, r.id, c.label, labelSizes[k]!, cell, tableNeed[k]!, promised, nodes, p);
+        }
+        const q = makeQuarter(
+          c.id,
+          r.id,
+          c.label,
+          labelSizes[k]!,
+          cell,
+          tableNeed[k]!,
+          promised,
+          local.get(c.id) ?? [],
+          blocks.map((b) => ({ input: b, nodes: local.get(b.id) ?? [] })),
+          { p, viewport, measure, focused, plazaZoom },
+        );
+        buildings.push(...q.buildings);
+        moved.push(...q.moved);
+        return q.tuft;
+      });
       const heartPoly = insetPoly(sub!.cells[0]!, p.gapTuft / 2);
       const hi = incircle(heartPoly);
       const kept = made.filter((tf) => tf.poly.length >= 3);
@@ -366,11 +438,12 @@ export function layoutCanopy(input: { regions: RegionInput[]; nodes: NodeInput[]
         sub: { ids: [null, ...children.map((c) => c.id)], sites: sub!.sites, weights: sub!.weights, tableRadius: [0, ...tableNeed] },
       });
     });
-    return failed && !force ? null : { regions, tufts, solved };
+    return failed && !force ? null : { regions, tufts, buildings, moved, solved };
   }
 
-  const { regions, tufts, solved } = built;
-  placeLeaves(tufts, p);
+  const { regions, tufts, buildings, moved, solved } = built;
+  for (const [node, tuft] of moved) nodeRegion[node] = tuft;
+  placeLeaves(tufts, buildings, p);
   toneRegions(regions);
   const sites: Record<string, Vec2> = {};
   const weights: Record<string, number> = {};
@@ -378,7 +451,7 @@ export function layoutCanopy(input: { regions: RegionInput[]; nodes: NodeInput[]
     sites[t.input.id] = solved.sites[i]!;
     weights[t.input.id] = solved.weights[i]!;
   });
-  return { params: p, viewport, bed, regions, tufts, sites, weights, nodeRegion, focus: options.focus ?? null, areaError: solved.err };
+  return { params: p, viewport, bed, regions, tufts, buildings, sites, weights, nodeRegion, focus: options.focus ?? null, areaError: solved.err };
 }
 
 interface PendingTuft extends TuftLayout {
@@ -430,14 +503,170 @@ function makeTuft(
   return { id, region, label, poly, crown: cr, labelZoom, labelSize, tableRadius, leaves: [], nodes: sorted, pitch, slots };
 }
 
+interface PendingBuilding extends BuildingLayout {
+  nodes: NodeInput[];
+  pitch: number;
+  slots: BlockSlot[];
+}
+
+/**
+ * A quarter that carries buildings. Its crown gets a wide table (the ring keeps room for the quarter's own
+ * nodes), the table is split into a plaza for the quarter's name and one plot per building, weighted by the
+ * nodes each holds, and every plot gets a block. A building whose plot cannot hold its leaves is not drawn:
+ * its nodes go to the quarter's ring.
+ */
+function makeQuarter(
+  id: string,
+  region: string,
+  label: string,
+  labelSize: { width: number; height: number } | null,
+  poly: Polygon,
+  tableRadius: number,
+  promised: number,
+  own: NodeInput[],
+  blocks: { input: RegionInput; nodes: NodeInput[] }[],
+  { p, viewport, measure, focused, plazaZoom }: { p: Params; viewport: Viewport; measure: Measure; focused: boolean; plazaZoom: number },
+): { tuft: PendingTuft; buildings: PendingBuilding[]; moved: [string, string][] } {
+  // What the plaza has to hold: the name's disc at the zoom the name is promised for (in the lens, the lens camera's).
+  const plazaNeed = tableRadius / plazaZoom;
+  const weights = blocks.map((b) => CITY_NODE * b.nodes.length + CITY_PLOT);
+  const sumW = weights.reduce((s, w) => s + w, 0);
+  const r = incircle(poly).r;
+  // The table takes the share of the cell that the buildings' nodes have, and at least room for the plaza.
+  const tableShare = Math.min(1, Math.max(Math.sqrt((sumW + CITY_PLOT) / (sumW + CITY_PLOT + own.length + 1)), r > 0 ? (plazaNeed * 1.6) / r : 0));
+  const cr = crown(poly, p.slope, 0, { minRing: CITY_RING, maxRing: p.maxRing, tableShare });
+  const table = cr.table;
+  const tableArea = table.length >= 3 ? Math.abs(polyArea(table)) : 0;
+
+  // Building names are sized for a closer zoom than topic names, in the lens as much closer as outside it.
+  const roofZoom = focused ? Math.max(1, p.buildingZoom / p.focusZoom) : p.buildingZoom;
+  const sizes = blocks.map((b) => (b.input.label ? measure(b.input.label, "building") : null));
+  const roofNeed = sizes.map((m) => (m ? labelDisc(m.width, m.height, viewport, roofZoom, p) * 1.05 : 0));
+  let roofs = roofNeed.map((n) => Math.PI * n * n * 1.2);
+  // The quarter's name comes first, as a topic name does on a table without buildings, but the plaza takes at
+  // most half the table: a name too long for that waits for the zoom, as names do everywhere else.
+  const plazaMax = 0.5 * tableArea;
+  let plazaTarget = Math.min(plazaMax, Math.PI * plazaNeed * plazaNeed * 1.3 + 1e-6);
+  // With four buildings or more the plaza is the square in the middle. With fewer it takes a place in the ring
+  // like a building: a cell pinned to the middle of two or three others cannot get smaller than its share.
+  const central = blocks.length >= 4;
+  const ringAt = (k: number, n: number): Vec2 => {
+    const a = 0.9 + (k / n) * Math.PI * 2;
+    const dx = Math.cos(a);
+    const dy = Math.sin(a);
+    const rr = table.length >= 3 ? reach(table, cr.c, dx, dy) * 0.6 : 0;
+    return [cr.c[0] + dx * rr, cr.c[1] + dy * rr];
+  };
+  const start = blocks.map((_, k) => (central ? ringAt(k, blocks.length) : ringAt(k + 1, blocks.length + 1)));
+  const plazaStart = central ? cr.c : ringAt(0, blocks.length + 1);
+  let sub: Treemap | null = null;
+  let plaza: Polygon = [];
+  let plazaCircle = { c: cr.c, r: 0 };
+  for (let round = 0; round < 10 && tableArea > 0; round++) {
+    const rest = Math.max(0.2 * tableArea, tableArea - plazaTarget);
+    // Roofs first, as far as half the room goes; the rest is shared by the number of nodes.
+    const sumRoofs = roofs.reduce((s, x) => s + x, 0);
+    if (sumRoofs > rest * 0.5) roofs = roofs.map((x) => (x * rest * 0.5) / sumRoofs);
+    const shared = rest - roofs.reduce((s, x) => s + x, 0);
+    sub = solveTreemap(table, [{ target: plazaTarget, site: sub ? sub.sites[0]! : plazaStart, pin: central }, ...blocks.map((_, k) => ({ target: roofs[k]! + (shared * weights[k]!) / sumW, site: sub ? sub.sites[k + 1]! : start[k]! }))]);
+    plaza = insetPoly(sub.cells[0]!, p.gapBlock / 2);
+    plazaCircle = plaza.length >= 3 ? incircle(plaza) : { c: cr.c, r: 0 };
+    if (plazaCircle.r >= plazaNeed || plazaTarget >= plazaMax) break;
+    plazaTarget = Math.min(plazaMax, plazaTarget * (plazaCircle.r > 0 ? Math.min(2, Math.max(1.1, (plazaNeed / plazaCircle.r) ** 2 * 1.06)) : 2));
+  }
+
+  const buildings: PendingBuilding[] = [];
+  const moved: [string, string][] = [];
+  let mine = own;
+  const kept: number[] = [];
+  blocks.forEach((b, k) => {
+    const nodes = [...b.nodes].sort((x, y) => (y.rank ?? 0) - (x.rank ?? 0) || byId(x, y));
+    const plot = sub?.cells[k + 1] ?? [];
+    // The form the region asks for, or the one that suits what it holds.
+    const form = b.input.form && BUILDING_FORMS.includes(b.input.form) ? b.input.form : formFor(nodes.length);
+    const made = blockOn(plot, roofNeed[k]!, form, p);
+    const fit = made && fitBlock(made.block, nodes.length, { aspect: p.leafAspect, fill: p.leafFill });
+    if (!made || !fit || fit.slots.length < nodes.length) {
+      // No room for this building: its nodes are leaves of the quarter.
+      mine = [...mine, ...nodes];
+      for (const n of nodes) moved.push([n.id, id]);
+      return;
+    }
+    kept.push(k);
+    buildings.push({
+      id: b.input.id,
+      region,
+      tuft: id,
+      label: b.input.label,
+      plot,
+      poly: made.poly,
+      base: cr.height,
+      form: made.block.form,
+      block: made.block,
+      labelZoom: b.input.label && made.block.roofRadius > 0 ? (roofNeed[k]! * roofZoom) / made.block.roofRadius : Infinity,
+      labelSize: sizes[k]!,
+      roofRadius: roofNeed[k]!,
+      leaves: [],
+      nodes,
+      pitch: fit.pitch,
+      slots: fit.slots,
+    });
+  });
+
+  const sorted = [...mine].sort((a, b) => (b.rank ?? 0) - (a.rank ?? 0) || byId(a, b));
+  const { pitch, slots } = fitPitch(cr, sorted.length, { aspect: p.leafAspect, fill: p.leafFill });
+  const tuft: PendingTuft = {
+    id,
+    region,
+    label,
+    poly,
+    crown: cr,
+    // The quarter's name sits on the plaza.
+    labelZoom: label && plazaCircle.r > 0 ? (tableRadius * promised) / plazaCircle.r : Infinity,
+    labelSize,
+    tableRadius,
+    leaves: [],
+    city: {
+      plaza: { c: plazaCircle.c, r: plazaCircle.r, poly: plaza },
+      buildings: buildings.map((b) => b.id),
+      tableShare,
+      minRing: CITY_RING,
+      sub: {
+        ids: [null, ...kept.map((k) => blocks[k]!.input.id)],
+        sites: sub ? [sub.sites[0]!, ...kept.map((k) => sub!.sites[k + 1]!)] : [cr.c],
+        weights: sub ? [sub.weights[0]!, ...kept.map((k) => sub!.weights[k + 1]!)] : [0],
+        roofRadius: [0, ...kept.map((k) => roofNeed[k]!)],
+        forms: [null, ...buildings.map((x) => x.form)],
+      },
+    },
+    nodes: sorted,
+    pitch,
+    slots,
+  };
+  return { tuft, buildings, moved };
+}
+
 /** Leaves have one size across the canopy (the median pitch); a crown tighter than that gets smaller ones. */
-function placeLeaves(tufts: TuftLayout[], p: Params) {
+function placeLeaves(tufts: TuftLayout[], buildings: BuildingLayout[], p: Params) {
   const pending = tufts as PendingTuft[];
-  const pitches = pending
+  const blocks = buildings as PendingBuilding[];
+  const pitches = (pending.some((t) => t.nodes.length) ? pending : blocks)
     .filter((t) => t.nodes.length)
     .map((t) => t.pitch)
     .sort((a, b) => a - b);
   const median = pitches[Math.floor(pitches.length / 2)] ?? 1;
+  for (const b of blocks) {
+    const own = Math.min(b.pitch, median * 1.7);
+    b.leaves = b.nodes
+      .map((n, k): LeafLayout | null => {
+        const s = b.slots[k];
+        return s ? { node: n.id, tuft: b.tuft, p: s.p, y: b.base + blockHeight(b.block, s.p), facet: s.facet, a: own * p.leafAspect * p.leafFill, b: own * p.leafFill, building: b.id } : null;
+      })
+      .filter((l): l is LeafLayout => l !== null);
+    delete (b as Partial<PendingBuilding>).nodes;
+    delete (b as Partial<PendingBuilding>).pitch;
+    delete (b as Partial<PendingBuilding>).slots;
+  }
   for (const t of pending) {
     const own = Math.min(t.pitch, median * 1.7);
     t.leaves = t.nodes

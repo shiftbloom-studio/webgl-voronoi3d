@@ -21,7 +21,10 @@ export interface Theme {
   /** Default leaf colour for nodes without `color`. */
   leaf: string;
   /** CSS font shorthand per label role, e.g. "600 14px 'General Sans', sans-serif". */
-  fonts: Record<LabelRole, string>;
+  fonts: Record<Exclude<LabelRole, "building">, string> & {
+    /** Names of buildings (regions on the third level). Default: the topic font, one step smaller. */
+    building?: string;
+  };
 }
 
 export interface Strings {
@@ -62,6 +65,7 @@ export const DEFAULT_THEME: Theme = {
     topic: "500 11px 'JetBrains Mono', ui-monospace, monospace",
     node: "500 11px 'JetBrains Mono', ui-monospace, monospace",
     hub: "500 11px 'JetBrains Mono', ui-monospace, monospace",
+    building: "500 10px 'JetBrains Mono', ui-monospace, monospace",
   },
 };
 
@@ -84,8 +88,8 @@ export function resolveTheme(t?: Partial<Theme>): Theme {
 export function canvasMeasure(theme: Theme): Measure {
   const cache = new Map<string, { width: number; height: number }>();
   let ctx: CanvasRenderingContext2D | null = null;
-  const spacing: Record<LabelRole, number> = { title: 0, caption: 1.2, topic: 0.9, node: 0.9, hub: 0.9 };
-  const pad: Record<LabelRole, [number, number]> = { title: [14, 22], caption: [14, 14], topic: [12, 18], node: [12, 18], hub: [20, 20] };
+  const spacing: Record<LabelRole, number> = { title: 0, caption: 1.2, topic: 0.9, node: 0.9, hub: 0.9, building: 0.8 };
+  const pad: Record<LabelRole, [number, number]> = { title: [14, 22], caption: [14, 14], topic: [12, 18], node: [12, 18], hub: [20, 20], building: [10, 16] };
   return (text: string, role: LabelRole) => {
     const key = `${role}\u0000${text}`;
     let m = cache.get(key);
@@ -93,7 +97,7 @@ export function canvasMeasure(theme: Theme): Measure {
       ctx ??= document.createElement("canvas").getContext("2d");
       let w = text.length * 7.5;
       if (ctx) {
-        ctx.font = theme.fonts[role];
+        ctx.font = theme.fonts[role] ?? theme.fonts.topic;
         w = ctx.measureText(text).width;
       }
       m = { width: Math.ceil(w + text.length * spacing[role]) + pad[role][0], height: pad[role][1] };

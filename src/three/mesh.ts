@@ -4,6 +4,8 @@
 // instanced leaves, the ground and the trunks. Plan (x, y) is world (x, z); height is world y.
 
 import * as THREE from "three";
+import { facetHeight } from "../core/block.js";
+import type { Facet } from "../core/crown.js";
 import { type Vec2, incircle } from "../core/geometry.js";
 import type { CanopyFrame } from "../core/morph.js";
 import type { RhizomeLayout } from "../core/rhizome.js";
@@ -35,6 +37,7 @@ export function crownBuffers(frame: CanopyFrame, p: Params, theme: Theme, reuse?
   const skirt = new THREE.Color(theme.skirt);
   const plate = new THREE.Color(theme.plate);
   const heart = new THREE.Color(theme.heart);
+  const ink = new THREE.Color(theme.ink);
   const lift = (v: number[]) => [v[0]!, v[1]! + 0.02, v[2]!];
 
   for (const t of frame.tufts) {
@@ -52,6 +55,26 @@ export function crownBuffers(frame: CanopyFrame, p: Params, theme: Theme, reuse?
       const a = t.poly[j]!;
       const b = t.poly[(j + 1) % n]!;
       quad(V(a, -p.skirt), V(a, 0), V(b, 0), V(b, -p.skirt), skirt);
+    }
+  }
+  // The city: every block stands on its quarter's table. Walls are a shade darker than the crown, terraces a
+  // shade lighter, roofs (where the names sit) lightest, so the forms read from above as well as from the side.
+  for (const b of frame.buildings) {
+    const base = tone.get(b.region) ?? c3.set(theme.tones[0]);
+    const wall = skirt.clone().lerp(ink, 0.16);
+    const terrace = base.clone().lerp(skirt, 0.45);
+    const roof = heart;
+    for (const f of b.block.facets) {
+      const bare = b.block.parts[f.part ?? 0]?.rings[f.ring ?? 0]?.bare;
+      const color = bare ? roof : f.slope > 0 ? wall : terrace;
+      const up = (q: Vec2) => V(q, b.base + facetHeight(f, q));
+      const m = f.poly.length;
+      for (let j = 1; j < m - 1; j++) tri(up(f.poly[0]!), up(f.poly[j + 1]!), up(f.poly[j]!), color);
+      for (let j = 0; j < m; j++) line.push(...lift(up(f.poly[j]!)), ...lift(up(f.poly[(j + 1) % m]!)));
+    }
+    for (const pt of b.block.parts) {
+      const h = b.base + pt.top;
+      for (let j = 1; j < pt.cap.length - 1; j++) tri(V(pt.cap[0]!, h), V(pt.cap[j + 1]!, h), V(pt.cap[j]!, h), roof);
     }
   }
   for (const r of frame.regions) {
@@ -142,12 +165,17 @@ export function leafBuffers(layout: CanopyLayout, nodes: Map<string, NodeInput>,
   const ex = new THREE.Vector3();
   const ey = new THREE.Vector3();
   const ez = new THREE.Vector3();
-  for (const t of layout.tufts) {
+  // Leaves on the crowns, then leaves on the buildings: each lies on one face of what carries it.
+  const carriers: { region: string; facets: Facet[]; leaves: LeafLayout[] }[] = [
+    ...layout.tufts.map((t) => ({ region: t.region, facets: t.crown.facets, leaves: t.leaves })),
+    ...layout.buildings.map((b) => ({ region: b.region, facets: b.block.facets, leaves: b.leaves })),
+  ];
+  for (const t of carriers) {
     for (const lf of t.leaves) {
       const node = nodes.get(lf.node);
       if (!node) continue;
       const shape: LeafShape = node.shape ?? "leaf";
-      const f = t.crown.facets[lf.facet]!;
+      const f = t.facets[lf.facet]!;
       const k = shape === "seed" ? 0.62 : 1;
       const a = shape === "seed" ? lf.b : lf.a;
       let m: THREE.Matrix4;
