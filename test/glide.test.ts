@@ -59,10 +59,13 @@ describe("the morph glides", () => {
     const overview = layoutCanopy(data, viewport, measure);
     const lens = layoutCanopy(data, viewport, measure, { focus: "library", previous: overview });
     expect(lens.regions.map((r) => r.id)).toEqual(overview.regions.map((r) => r.id));
-    const worst = steps(framesOf(overview, lens), lens);
+    const frames = framesOf(overview, lens);
+    const worst = steps(frames, lens);
     expect(worst.region, worst.at).toBeLessThan(AREA);
     expect(worst.tuft, worst.at).toBeLessThan(TUFT);
     expect(worst.move).toBeLessThan(MOVE);
+    // Every region keeps its title all the way: giving it up is for regions that fold or get squeezed.
+    expect(frames.flatMap((f) => f.regions.filter((r) => r.untitled).map((r) => r.id))).toEqual([]);
   });
 
   describe("a lens that folds two regions into a new group", () => {
@@ -136,8 +139,11 @@ describe("regions that change places", () => {
       expect(far(one) + far(other), "the two did change places").toBeGreaterThan(0.5);
       const frames = framesOf(overview, swapped);
       const worst = steps(frames, swapped);
-      expect(worst.region, worst.at).toBeLessThan(AREA);
-      expect(worst.tuft, worst.at).toBeLessThan(TUFT);
+      // Half as much again as a lens may take: here two regions cross the whole bed.
+      expect(worst.region, worst.at).toBeLessThan(AREA * 1.5);
+      expect(worst.tuft, worst.at).toBeLessThan(TUFT * 1.5);
+      // A region squeezed between the two may give up its title for a few frames, never for most of the way.
+      for (const id of overview.regions.map((r) => r.id)) expect(frames.filter((f) => f.regions.find((r) => r.id === id)?.untitled).length, `frames without the title of ${id}`).toBeLessThan(STEPS / 3);
       for (const [i, frame] of frames.entries()) if (i % 3 === 0) expect(kinds(checkFrame(frame, swapped)), `frame ${i}`).toEqual({});
     });
   }

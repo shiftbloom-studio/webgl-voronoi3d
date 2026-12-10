@@ -19,7 +19,10 @@ export interface FrameRegion {
   titleSize: { width: number; height: number };
   heart: HeartLayout;
   tufts: string[];
-  /** A region on its way in or out of the grove whose heart does not hold its title yet, or any more: the title is not drawn. */
+  /**
+   * The heart does not hold the title on this frame, and the title is not drawn: a region on its way in or out
+   * of the grove, or one squeezed for a moment while two others pass each other.
+   */
   untitled?: true;
 }
 
@@ -110,21 +113,27 @@ function blend(a: CanopyLayout, b: CanopyLayout, k: number): { frame: CanopyFram
   const ids = ends.map(([ra, rb]) => (ra ?? rb)!.id);
   const tuftA = new Map(a.tufts.map((x) => [x.id, x]));
   const tuftB = new Map(b.tufts.map((x) => [x.id, x]));
-  const sites = ids.map((id): Vec2 => {
-    const from = a.sites[id] ?? b.sites[id]!;
-    const to = b.sites[id] ?? a.sites[id]!;
-    return [lerp(from[0], to[0], t), lerp(from[1], to[1], t)];
-  });
+  const from = ids.map((id) => a.sites[id] ?? b.sites[id]!);
+  const to = ids.map((id) => b.sites[id] ?? a.sites[id]!);
+  const sites = ids.map((_, i): Vec2 => [lerp(from[i]![0], to[i]![0], t), lerp(from[i]![1], to[i]![1], t)]);
   const weights = ids.map((id) => lerpWeight(a.weights[id] ?? 0, b.weights[id] ?? 0, t));
   // Lerped weights alone can squeeze a small cell below both of its end sizes mid-flight. A few weight-only
   // steps (sites stay on their lerped path) pull every cell to the lerped area, so no heart gets too small for its title.
   const areaA = ends.map(([ra]) => (ra ? Math.abs(polyArea(ra.cell)) : 0));
   const areaB = ends.map(([, rb]) => (rb ? Math.abs(polyArea(rb.cell)) : 0));
   const T = areaA.map((x, i) => Math.max(lerp(x, areaB[i]!, t), 1e-9));
-  let cells = fitWeights(b.bed, sites, weights, T);
+  passApart(sites, from, to, ends, T, p.bedRadius);
+  // Lerped weights belong to neither arrangement of the sites, and uncapped steps from them can hand one cell
+  // the whole bed for a frame. Capped as in the layout itself, every region keeps its cell. A region on its way
+  // in or out does not hold the others back: it ends as nothing, next to whatever takes its place.
+  const solid = ends.map(([ra, rb]) => Boolean(ra && rb));
+  let cells = fitWeights(b.bed, sites, weights, T, 8, solid);
   // The right area can still be the wrong shape: a cell whose site passes close to another's thins out. Such a
   // cell gets more area until its heart has room for the title again, as the layout itself does (a few rounds).
   // A region on its way in or out is not held to its title: it gives it up when the heart gets too small for it.
+  // No cell asks for more than three times what it has at its larger end: where room does not help (two sites
+  // on top of each other), a cell that kept asking took the whole bed.
+  const most = areaA.map((x, i) => 3 * Math.max(x, areaB[i]!));
   const need = ends.map(([ra, rb]) => (ra && rb && holdsTitle(ra.heart, ra.titleDisc) && holdsTitle(rb.heart, rb.titleDisc) ? Math.max(ra.titleDisc, rb.titleDisc) * 1.1 : 0));
   for (let round = 0; round < 6; round++) {
     let tight = false;
@@ -132,11 +141,13 @@ function blend(a: CanopyLayout, b: CanopyLayout, k: number): { frame: CanopyFram
       const inner = insetPoly(c, p.gapRegion / 2);
       const have = inner.length >= 3 ? incircle(inner).r : 0;
       if (have >= need[i]!) return;
-      T[i]! *= have > 0 ? Math.min(3, Math.max(1.15, (need[i]! / have) ** 2 * 1.06)) : 3;
+      const more = Math.min(most[i]!, T[i]! * (have > 0 ? Math.min(3, Math.max(1.15, (need[i]! / have) ** 2 * 1.06)) : 3));
+      if (more <= T[i]!) return;
+      T[i] = more;
       tight = true;
     });
     if (!tight) break;
-    cells = fitWeights(b.bed, sites, weights, T);
+    cells = fitWeights(b.bed, sites, weights, T, 8, solid);
   }
 
   const regions: FrameRegion[] = [];
@@ -204,7 +215,7 @@ function blend(a: CanopyLayout, b: CanopyLayout, k: number): { frame: CanopyFram
     const tableRadius = rb.sub.tableRadius.map((x, j) => lerp(ra.sub.tableRadius[j]!, x, t));
     tufts.push(...subTufts(rb, sub, poly, tuftB, (j) => tableRadius[j]!, p, cityAt, labelOf, buildings));
     const heart = heartOf(sub, poly, p.gapTuft);
-    regions.push({ ...base, heart, tufts: rb.tufts, ...(need[i] || holdsTitle(heart, rb.titleDisc) ? {} : { untitled: true as const }) });
+    regions.push({ ...base, heart, tufts: rb.tufts, ...(holdsTitle(heart, Math.max(ra.titleDisc, rb.titleDisc)) ? {} : { untitled: true as const }) });
     mid(rb, sub, tableRadius, Math.max(ra.titleDisc, rb.titleDisc), heart);
   });
   // The tufts of the layout in between: where the frame draws them, with the leaves of the nearer end.
@@ -227,6 +238,48 @@ function blend(a: CanopyLayout, b: CanopyLayout, k: number): { frame: CanopyFram
     weights: Object.fromEntries(ids.map((id, i) => [id, weights[i]!])),
   };
   return { frame: { k: t, regions, tufts, buildings }, layout };
+}
+
+/**
+ * Sites on straight paths can pass through each other (two regions that change places), and where two sites
+ * meet, one of the cells has nothing. Two sites that come closer than half the room their cells need go around
+ * each other instead: each steps aside, across the line they approach on, always to the same side, so the way
+ * around is as continuous as the way through was. Never closer is asked than the two are at an end they share,
+ * so nothing moves at k = 0 or 1. A pinned site stays, and a region on its way in or out steps aside alone.
+ */
+function passApart(sites: Vec2[], from: Vec2[], to: Vec2[], ends: [RegionLayout | null, RegionLayout | null][], T: number[], bedRadius: number) {
+  const fixed = sites.map((_, i) => Math.hypot(from[i]![0], from[i]![1]) < 1e-9 && Math.hypot(to[i]![0], to[i]![1]) < 1e-9);
+  const passing = ends.map(([ra, rb]) => !ra || !rb);
+  for (let i = 0; i < sites.length; i++) {
+    for (let j = i + 1; j < sites.length; j++) {
+      let min = 0.5 * (Math.sqrt(T[i]! / Math.PI) + Math.sqrt(T[j]! / Math.PI));
+      if (ends[i]![0] && ends[j]![0]) min = Math.min(min, Math.hypot(from[i]![0] - from[j]![0], from[i]![1] - from[j]![1]));
+      if (ends[i]![1] && ends[j]![1]) min = Math.min(min, Math.hypot(to[i]![0] - to[j]![0], to[i]![1] - to[j]![1]));
+      const d: Vec2 = [sites[i]![0] - sites[j]![0], sites[i]![1] - sites[j]![1]];
+      if (Math.hypot(d[0], d[1]) >= min) continue;
+      // The line the two approach on, and the side of it they are on from the start.
+      const v: Vec2 = [to[i]![0] - from[i]![0] - (to[j]![0] - from[j]![0]), to[i]![1] - from[i]![1] - (to[j]![1] - from[j]![1])];
+      const len = Math.hypot(v[0], v[1]);
+      let n: Vec2 = len > 1e-9 ? [-v[1] / len, v[0] / len] : [1, 0];
+      if (n[0] * (from[i]![0] - from[j]![0]) + n[1] * (from[i]![1] - from[j]![1]) < 0) n = [-n[0], -n[1]];
+      const across = n[0] * d[0] + n[1] * d[1];
+      const along = -n[1] * d[0] + n[0] * d[1];
+      const aside = Math.sqrt(Math.max(0, min * min - along * along)) - across;
+      if (aside <= 0) continue;
+      const stays = (k: number, other: number) => fixed[k]! || (!passing[k]! && passing[other]!);
+      const si = stays(i, j) ? 0 : stays(j, i) ? 1 : 0.5;
+      const sj = stays(j, i) ? 0 : stays(i, j) ? 1 : 0.5;
+      sites[i] = within([sites[i]![0] + n[0] * aside * si, sites[i]![1] + n[1] * aside * si], bedRadius);
+      sites[j] = within([sites[j]![0] - n[0] * aside * sj, sites[j]![1] - n[1] * aside * sj], bedRadius);
+    }
+  }
+}
+
+/** A site stays on the bed. */
+function within(s: Vec2, bedRadius: number): Vec2 {
+  const r = Math.hypot(s[0], s[1]);
+  const max = bedRadius * 0.98;
+  return r > max ? [(s[0] * max) / r, (s[1] * max) / r] : s;
 }
 
 /**
@@ -430,10 +483,12 @@ function subTufts(
  * Weight-only treemap steps with fixed sites: cells move toward their target areas. Changes `W` in place.
  * Usually a few steps; a cell still far off (squeezed out by its neighbours mid-morph) gets up to three times as many.
  */
-function fitWeights(B: Polygon, S: Vec2[], W: number[], T: number[], iterations = 8, capped = false): Polygon[] {
+function fitWeights(B: Polygon, S: Vec2[], W: number[], T: number[], iterations = 8, capped: boolean | boolean[] = false): Polygon[] {
   const R = W.map((w) => Math.sqrt(Math.max(w, 0)));
-  // A radius no larger than the distance to the nearest other site keeps the site inside its own cell.
-  const cap = S.map((s, i) => (capped ? S.reduce((m, o, j) => (j === i ? m : Math.min(m, Math.hypot(s[0] - o[0], s[1] - o[1]))), Infinity) : Infinity));
+  // A radius no larger than the distance to the nearest other site keeps the site inside its own cell. With a
+  // list, a site that is not solid limits no solid one.
+  const limits = (i: number, j: number) => j !== i && (capped === true || (Array.isArray(capped) && (capped[j]! || !capped[i]!)));
+  const cap = S.map((s, i) => (capped ? S.reduce((m, o, j) => (limits(i, j) ? Math.min(m, Math.hypot(s[0] - o[0], s[1] - o[1])) : m), Infinity) : Infinity));
   if (capped) {
     for (let i = 0; i < S.length; i++) {
       R[i] = Math.max(1e-6, Math.min(R[i]!, cap[i]!));
