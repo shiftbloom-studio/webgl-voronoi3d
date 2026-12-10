@@ -99,6 +99,39 @@ test("hover gives a building hit, a click opens its district, a double click fli
   expect(await violations(page)).toEqual([]);
 });
 
+test("the tooltip stays inside the view: at the right and bottom edge it flips to the other side of the pointer", async ({ page }) => {
+  await page.evaluate(() => window.__canopy!.setView({ zoom: 4 }, false));
+  const size = page.viewportSize()!;
+  // Leaves close to the right edge and close to the bottom edge of the view.
+  const spots = await page.evaluate(
+    ({ width, height }) => {
+      const c = window.__canopy!;
+      const at = c.layout!.tufts.flatMap((t) => t.leaves).map((l) => ({ id: l.node, ...(c.screenOf(l.node) ?? { x: -1, y: -1 }) }));
+      const inside = at.filter((p) => p.x > 8 && p.y > 8 && p.x < width - 3 && p.y < height - 70);
+      const right = inside.filter((p) => p.x > width - 24).sort((a, b) => b.x - a.x)[0];
+      const bottom = inside.filter((p) => p.y > height - 84 && p.x < width - 300).sort((a, b) => b.y - a.y)[0];
+      return [right, bottom];
+    },
+    size,
+  );
+  let checked = 0;
+  for (const spot of spots) {
+    if (!spot) continue;
+    await page.mouse.move(spot.x - 2, spot.y - 2);
+    await page.mouse.move(spot.x, spot.y);
+    const tip = page.locator(".tip");
+    if (!(await tip.count())) continue;
+    const box = (await tip.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.y).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(size.width);
+    expect(box.y + box.height).toBeLessThanOrEqual(size.height);
+    checked++;
+    await page.mouse.move(5, 5);
+  }
+  expect(checked).toBeGreaterThan(0);
+});
+
 test("the lens on a district with buildings: quarter names show at once, building names where there is room", async ({ page }, info) => {
   await ready(page, "/?motion=0&focus=studio");
   expect(await violations(page)).toEqual([]);
