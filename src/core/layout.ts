@@ -41,6 +41,11 @@ const FOCUS_SHARE_MAX = 0.72;
 export const LENS_LIST = { max: 8, line: 17, width: 220 } as const;
 /** A focused region with this many notes or more takes the full lens share; fewer take less, down to half of it. */
 const LENS_FULL = 80;
+/**
+ * A region in the lens asks for at least this many times the area it has in the overview, or for the largest
+ * share a lens takes when that is less. It has opened when it holds all but 6 % of that: 1.5 times its overview area.
+ */
+const LENS_GROWTH = 1.6;
 
 const byId = (a: { id: string }, b: { id: string }) => Number(a.id > b.id) - Number(a.id < b.id);
 
@@ -210,9 +215,17 @@ export function layoutCanopy(input: { regions: RegionInput[]; nodes: NodeInput[]
   // A set of regions is accepted only when every heart holds its title.
   let top = prepared;
   let built: ReturnType<typeof buildRegions> = null;
+  // The lens grows a region from the size it has without it: the one on screen when the lens opens from an
+  // overview, else the one this set of regions gives it. `plain` is the first layout found that did not get there.
+  const shown = options.previous && "regions" in options.previous && !options.previous.focus ? options.previous.regions.find((r) => r.id === options.focus) : undefined;
+  let from = shown ? Math.abs(polyArea(shown.cell)) : 0;
+  let plain: { built: NonNullable<ReturnType<typeof buildRegions>>; top: Top[]; nodeRegion: Record<string, string> } | null = null;
   for (;;) {
     // In the lens a smaller lens is better than more folding: the focus shrinks before anything is grouped.
-    // Last resort: the region keeps its overview size and its topic names wait for the zoom, as everywhere else.
+    // It does not shrink to nothing: a region that is clicked opens (LENS_GROWTH). When the other titles leave no
+    // room for that, the smallest regions fold into the group while the lens is open, and come back when it closes.
+    // Last resort, with one other region left: the region keeps its overview size and its topic names wait for
+    // the zoom, as everywhere else.
     // The lens grows with what the region holds: a handful of notes does not need half the bed.
     const lensTop = top.find((t) => t.input.id === options.focus);
     const content = lensTop ? Math.min(1, Math.max(0.5, Math.sqrt(count(lensTop) / LENS_FULL))) : 1;
@@ -225,12 +238,33 @@ export function layoutCanopy(input: { regions: RegionInput[]; nodes: NodeInput[]
       }
       return null;
     };
-    for (const share of shares) {
-      built = attempt(share);
+    const areaOf = (b: NonNullable<ReturnType<typeof buildRegions>>) => Math.abs(polyArea(b.regions.find((r) => r.id === options.focus)!.cell));
+    // The share of the bed an open lens asks for at least, once the size without the lens is known.
+    const least = () => Math.min(LENS_GROWTH * from, Math.max(from, FOCUS_SHARE_MAX * bedArea)) / bedArea;
+    const judged = Boolean(lensTop) && top.length > 1;
+    // The shares as they are until something can be drawn; from then on only shares large enough to open the region.
+    const ladder = [...(plain ? [] : shares.map((s) => [s, false] as const)), ...(judged ? shares.filter((s) => s > 0).map((s) => [s, true] as const) : [])];
+    const tried = new Set<number>();
+    for (const [share, raise] of ladder) {
+      if (raise && !from) continue;
+      const ask = raise ? Math.max(share, least()) : share;
+      if (tried.has(ask)) continue;
+      tried.add(ask);
+      built = attempt(ask);
       if (!built) continue;
+      if (judged) {
+        // A set of regions that can only be drawn with the lens has no size to grow from, and is taken as it is.
+        const without = from ? null : ask < 0 ? built : attempt(-1);
+        if (without) from = areaOf(without);
+        if (from && areaOf(built) < 0.94 * least() * bedArea) {
+          plain ??= { built, top, nodeRegion: { ...nodeRegion } };
+          built = null;
+          continue;
+        }
+      }
       // The lens promises every topic name at once. Names still short: a larger share, up to 72 % of the bed.
       // Radii grow with the root of the share, so a region further off than that keeps its label zooms.
-      let s = share;
+      let s = ask;
       for (;;) {
         const worst = Math.max(1, ...built.tufts.filter((tf) => tf.region === options.focus && tf.label).map((tf) => tf.labelZoom));
         if (s <= 0 || worst <= 1 + 1e-9 || s >= FOCUS_SHARE_MAX || worst * worst * s > FOCUS_SHARE_MAX) break;
@@ -240,6 +274,11 @@ export function layoutCanopy(input: { regions: RegionInput[]; nodes: NodeInput[]
         built = wider;
       }
       break;
+    }
+    if (!built && plain && top.length <= 2) {
+      // Nothing is left to fold but the region itself: the grove is drawn as it was first found.
+      ({ built, top } = plain);
+      Object.assign(nodeRegion, plain.nodeRegion);
     }
     if (built || top.length <= 1) break;
     top = group(top, nodesOf, nodeRegion, count, more, options.focus ?? null);
