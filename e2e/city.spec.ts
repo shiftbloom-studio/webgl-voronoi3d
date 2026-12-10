@@ -35,6 +35,10 @@ const roomy = (page: Page, region = "studio") =>
     return { id: b.id, label: b.label, region: b.region, tuft: b.tuft, labelZoom: b.labelZoom, form: b.form };
   }, region);
 
+/** The opacity of the names of these quarters, as drawn. */
+const opacities = (page: Page, ids: string[]) =>
+  page.evaluate((list) => list.map((id) => getComputedStyle(document.querySelector<HTMLElement>(`[data-topic="${id}"]`)!).opacity), ids);
+
 test.beforeEach(async ({ page }) => {
   await ready(page);
 });
@@ -96,12 +100,9 @@ test("hover gives a building hit, a click opens its district, a double click fli
 test("the lens on a district with buildings: quarter names show at once, building names where there is room", async ({ page }, info) => {
   await ready(page, "/?motion=0&focus=studio");
   expect(await violations(page)).toEqual([]);
-  const quarters = await page.evaluate(() => {
-    const c = window.__canopy!;
-    return c.layout!.tufts.filter((t) => t.region === "studio" && t.label).map((t) => ({ label: t.label, need: t.labelZoom, zoom: c.view!.zoom }));
-  });
+  const quarters = await page.evaluate(() => window.__canopy!.layout!.tufts.filter((t) => t.region === "studio" && t.label).map((t) => t.id));
   expect(quarters.length).toBeGreaterThan(3);
-  for (const q of quarters) expect(q.need).toBeLessThanOrEqual(q.zoom + 1e-6);
+  await expect.poll(() => opacities(page, quarters)).toEqual(quarters.map(() => "1"));
   expectApart(await shownLabels(page));
   await info.attach("lens on a district with buildings", { body: await page.screenshot(), contentType: "image/png" });
   // Zoomed in on the district, building names come up, and still nothing touches.
@@ -110,6 +111,56 @@ test("the lens on a district with buildings: quarter names show at once, buildin
   const shown = () => page.evaluate(() => [...document.querySelectorAll<HTMLElement>("[data-building]")].filter((el) => getComputedStyle(el).opacity === "1").length);
   await expect.poll(shown).toBeGreaterThan(0);
   expectApart(await shownLabels(page));
+});
+
+test("a large district with long names: the lens opens, and every quarter name is there once it has settled", async ({ page }, info) => {
+  // 325 notes in eight quarters with two to four buildings each, and names as long as "certificates · dns".
+  await ready(page, "/?dense=1");
+  const quarters = await page.evaluate(() => window.__canopy!.layout!.tufts.filter((t) => t.region === "atlas" && t.label).map((t) => t.id));
+  expect(quarters).toHaveLength(8);
+  expect(await opacities(page, quarters)).toEqual(quarters.map(() => "0"));
+  const title = (await page.locator("b", { hasText: /^atlas$/ }).boundingBox())!;
+  await page.mouse.click(title.x + title.width / 2, title.y + title.height / 2);
+  await expect.poll(() => page.evaluate(() => window.__canopy!.layout?.focus ?? null)).toBe("atlas");
+  // The morph and the camera take under a second; then the names fade in.
+  await expect.poll(() => opacities(page, quarters), { timeout: 6000 }).toEqual(quarters.map(() => "1"));
+  // The layout is a lens, not the overview layout it used to fall back to: the names are sized for this camera.
+  const sized = await page.evaluate(() => Math.max(...window.__canopy!.layout!.tufts.filter((t) => t.region === "atlas" && t.label).map((t) => t.labelZoom)));
+  expect(sized).toBeLessThan(2);
+  expectApart(await shownLabels(page));
+  expect(await violations(page)).toEqual([]);
+  await info.attach("lens on a large district", { body: await page.screenshot(), contentType: "image/png" });
+  // Turned, a name that no longer fits its plaza hides; none ever touches another.
+  for (const az of [20, 110, 250]) {
+    await page.evaluate((a) => window.__canopy!.setView({ azimuth: (a * Math.PI) / 180 }, false), az);
+    // Names that hide fade out where they stood: wait until they are gone.
+    await page.waitForTimeout(450);
+    expectApart(await shownLabels(page));
+  }
+});
+
+test("zoomed in on a quarter, every building whose roof holds its name shows it", async ({ page }) => {
+  await ready(page, "/?motion=0&dense=1");
+  await page.evaluate(() => {
+    window.__canopy!.flyTo("atlas/0");
+    window.__canopy!.setView({ zoom: 6 }, false);
+  });
+  const due = await page.evaluate(() => window.__canopy!.layout!.buildings.filter((b) => b.tuft === "atlas/0" && b.labelZoom <= 6).map((b) => b.id));
+  expect(due.length).toBeGreaterThan(0);
+  const shown = () =>
+    page.evaluate(() =>
+      [...document.querySelectorAll<HTMLElement>("[data-building]")].filter((el) => getComputedStyle(el).opacity === "1").map((el) => el.dataset.building!),
+    );
+  await expect
+    .poll(async () => {
+      const names = new Set(await shown());
+      return due.every((id) => names.has(id));
+    })
+    .toBe(true);
+  // Names also show before their label zoom where the roof holds them as the view is now, and stay clear of the rest.
+  expect((await shown()).length).toBeGreaterThanOrEqual(due.length);
+  expectApart(await shownLabels(page));
+  expect(await violations(page)).toEqual([]);
 });
 
 test("the lens morphs a district with buildings through valid frames", async ({ page }) => {
