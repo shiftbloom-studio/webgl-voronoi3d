@@ -543,9 +543,9 @@ function makeQuarter(
   const sizes = blocks.map((b) => (b.input.label ? measure(b.input.label, "building") : null));
   const roofNeed = sizes.map((m) => (m ? labelDisc(m.width, m.height, viewport, roofZoom, p) * 1.05 : 0));
   let roofs = roofNeed.map((n) => Math.PI * n * n * 1.2);
-  // The quarter's name comes first, as a topic name does on a table without buildings, but the plaza takes at
-  // most half the table: a name too long for that waits for the zoom, as names do everywhere else.
-  const plazaMax = 0.5 * tableArea;
+  // The plaza takes at most a third of the table, and in the lens, where every quarter name is promised, half of
+  // it. A name too long for that waits for the zoom, as names do everywhere else.
+  const plazaMax = (focused ? 0.5 : 0.35) * tableArea;
   let plazaTarget = Math.min(plazaMax, Math.PI * plazaNeed * plazaNeed * 1.3 + 1e-6);
   // With four buildings or more the plaza is the square in the middle. With fewer it takes a place in the ring
   // like a building: a cell pinned to the middle of two or three others cannot get smaller than its share.

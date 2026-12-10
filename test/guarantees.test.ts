@@ -316,7 +316,8 @@ describe("city", () => {
     // Sized for the building zoom: most names show from there on, none shows before it would fit.
     const at = named.filter((b) => b.labelZoom <= overview.params.buildingZoom + 1e-6).length;
     expect(at).toBeGreaterThan(named.length * 0.6);
-    for (const t of overview.tufts.filter((x) => x.city)) expect(t.labelZoom).toBeLessThanOrEqual(overview.params.focusZoom + 1e-6);
+    // A quarter's name shares its table with the buildings: it shows from the topic zoom on, or a little later on a crowded table.
+    for (const t of overview.tufts.filter((x) => x.city)) expect(t.labelZoom).toBeLessThanOrEqual(overview.params.focusZoom * 1.5);
   });
 
   for (const focus of ["library", "studio", "workshop"]) {
