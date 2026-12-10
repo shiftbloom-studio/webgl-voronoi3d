@@ -386,3 +386,20 @@ test("a lens that folds regions into the group opens and closes in one movement"
   expect(closing.filter((f) => f.violations > 0)).toEqual([]);
   expect(jumps(closing, radius)).toEqual([]);
 });
+
+test("closing the lens gives back the overview it was opened from", async ({ page }) => {
+  const places = () => page.evaluate(() => JSON.stringify(window.__canopy!.layout!.regions.map((r) => [r.id, r.cell])));
+  const overview = await places();
+  for (const name of ["library", "inbox"]) {
+    const title = page.locator("b", { hasText: new RegExp(`^${name}$`) });
+    const box = (await title.boundingBox())!;
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await expect.poll(() => page.evaluate(() => window.__canopy!.layout?.focus)).toBe(name);
+    expect(await places()).not.toBe(overview);
+    await page.getByRole("button", { name: "overview" }).click();
+    await expect.poll(() => page.evaluate(() => window.__canopy!.layout?.focus ?? null)).toBeNull();
+    // Not a layout like it: the same one, every cell where it was.
+    expect(await places()).toBe(overview);
+  }
+  expect(await violations(page)).toEqual([]);
+});
