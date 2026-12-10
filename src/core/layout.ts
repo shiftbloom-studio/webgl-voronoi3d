@@ -252,16 +252,6 @@ export function layoutCanopy(input: { regions: RegionInput[]; nodes: NodeInput[]
       tried.add(ask);
       built = attempt(ask);
       if (!built) continue;
-      if (judged) {
-        // A set of regions that can only be drawn with the lens has no size to grow from, and is taken as it is.
-        const without = from ? null : ask < 0 ? built : attempt(-1);
-        if (without) from = areaOf(without);
-        if (from && areaOf(built) < 0.94 * least() * bedArea) {
-          plain ??= { built, top, nodeRegion: { ...nodeRegion } };
-          built = null;
-          continue;
-        }
-      }
       // The lens promises every topic name at once. Names still short: a larger share, up to 72 % of the bed.
       // Radii grow with the root of the share, so a region further off than that keeps its label zooms.
       let s = ask;
@@ -272,6 +262,16 @@ export function layoutCanopy(input: { regions: RegionInput[]; nodes: NodeInput[]
         const wider = attempt(s);
         if (!wider) break;
         built = wider;
+      }
+      if (judged) {
+        // A set of regions that can only be drawn with the lens has no size to grow from, and is taken as it is.
+        const without = from ? null : ask < 0 ? built : attempt(-1);
+        if (without) from = areaOf(without);
+        if (from && areaOf(built) < 0.94 * least() * bedArea) {
+          plain ??= { built, top, nodeRegion: { ...nodeRegion } };
+          built = null;
+          continue;
+        }
       }
       break;
     }
