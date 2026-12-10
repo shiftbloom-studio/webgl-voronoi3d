@@ -177,6 +177,10 @@ const UNCHANGED: Record<string, string> = {
   "phone, lens on profile": "5d57c5d24da1c1be",
   "phone, lens on the group": "f93947a2dd9eb562",
   "dead end after folding": "f80d54768ca1e8d8",
+  "desktop, lens on library": "9a021d4d5079ddfd",
+  "desktop, lens on inbox, cold": "54b43ba92d0d0e9e",
+  "wide, lens on studio": "b3a25ca11f267ff9",
+  "wide, lens on kitchen, cold": "d32ecb4c3dcf0d3b",
 };
 
 describe("lens with nothing left to fold", () => {
@@ -254,4 +258,23 @@ describe("a group that only the lens made", () => {
     expect(misplaced(onGroup, data)).toEqual([]);
     expect(kinds(checkGuarantees(onGroup, undefined, data.nodes.length))).toEqual({});
   });
+});
+
+describe("groves in which the lens already opened are laid out as before", () => {
+  const WIDE: Viewport = { width: 1600, height: 1000 };
+  const CASES: [string, number, Viewport, string, boolean][] = [
+    ["desktop, lens on library", 7, { width: 1112, height: 792 }, "library", true],
+    ["desktop, lens on inbox, cold", 7, { width: 1112, height: 792 }, "inbox", false],
+    ["wide, lens on studio", 21, WIDE, "studio", true],
+    ["wide, lens on kitchen, cold", 99, WIDE, "kitchen", false],
+  ];
+  for (const [name, seed, viewport, focus, warm] of CASES) {
+    it(name, () => {
+      const data = grove(seed);
+      const overview = layoutCanopy(data, viewport, measure);
+      const lens = layoutCanopy(data, viewport, measure, { focus, previous: warm ? overview : null });
+      expect(lens.regions.length).toBe(overview.regions.length);
+      expect(digest(lens)).toBe(UNCHANGED[name]);
+    });
+  }
 });
