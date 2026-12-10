@@ -25,7 +25,7 @@ const reducedMotion = qs.get("motion") === "0";
 declare global {
   interface Window {
     __data?: typeof data;
-    __canopy?: Pick<Canopy, "checkGuarantees" | "flyTo" | "resetView" | "setView" | "screenOf" | "layout" | "view" | "rhizome"> | Voronoi3DHandle;
+    __canopy?: Pick<Canopy, "checkGuarantees" | "flyTo" | "resetView" | "setView" | "screenOf" | "layout" | "frame" | "view" | "rhizome"> | Voronoi3DHandle;
   }
 }
 

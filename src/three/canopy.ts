@@ -78,6 +78,8 @@ export interface CanopyOptions {
 export interface Canopy {
   update(options: Partial<CanopyOptions>): void;
   readonly layout: CanopyLayout | null;
+  /** What is drawn right now: mid-morph the frame on its way, else the layout as a frame. */
+  readonly frame: CanopyFrame | null;
   readonly view: View;
   setView(view: Partial<View>, animate?: boolean): void;
   flyTo(id: string): void;
@@ -1589,6 +1591,9 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     },
     get layout() {
       return layout;
+    },
+    get frame() {
+      return morph && shown ? shown : layout ? frameOf(layout) : null;
     },
     get rhizome() {
       return rhizome;
