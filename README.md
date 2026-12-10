@@ -2,7 +2,7 @@
 
 Explore large graphs as named 3D Voronoi territories in WebGL. Related nodes gather into territories, each territory gets a name and a cell, and no cell or label is ever hidden behind another.
 
-> Early development. The core layout engine, the three.js renderer, the React component, the lens morph, the rhizome layer and the time dial are in.
+> Early development. The core layout engine, the three.js renderer, the React component, the lens morph, the rhizome layer, the time dial and the city level are in.
 
 ## Install
 
@@ -56,6 +56,46 @@ What it guarantees, at every camera view the renderer allows (orthographic, tilt
 
 `interpolateLayout(a, b, k)` gives the cells and crowns of one morph frame between two layouts (for example into and out of the lens); the same guarantees hold on every frame (`checkFrame`). `checkGuarantees` and `checkFrame` ship in the package so you can assert them in your own tests.
 
+## City
+
+With a few thousand nodes a topic turns into a heap of leaves. A third level of regions sorts them: a region whose `parent` is a topic becomes a building on that topic's table, and its nodes are leaves on the building. Nothing else changes in the input, and a grove without such regions is laid out exactly as before.
+
+```ts
+const regions = [
+  { id: "work", label: "work" }, // district: a crown
+  { id: "work/hosting", parent: "work", label: "hosting" }, // quarter: a tuft
+  { id: "work/hosting/dns", parent: "work/hosting", label: "dns" }, // building on that tuft
+  { id: "work/hosting/tls", parent: "work/hosting", label: "tls", form: "tower" },
+];
+const nodes = [
+  { id: "n1", region: "work/hosting/dns" }, // a leaf on the building
+  { id: "n2", region: "work/hosting" }, // a leaf on the quarter's own ring, as before
+];
+```
+
+The table of a quarter is split into plots, sized by the nodes each building holds, with a plaza for the quarter's own name. Each plot carries one building. Its form follows the node count unless the region sets `form`:
+
+| `form` | what it is | default for |
+| --- | --- | --- |
+| `house` | a house with a pitched roof | up to 5 nodes |
+| `row` | two to four houses side by side | 6 to 13 |
+| `hall` | low and broad, one wide terrace | 14 to 29 |
+| `stepped` | three setbacks | 30 to 59 |
+| `tower` | five narrow setbacks | 60 and more |
+
+Walls cannot be vertical here. A vertical wall would hide what stands behind it as soon as the camera tilts, so every face of a building is at most `slope` steep, like the side of a crown. Height comes from setbacks and from the pitch of a roof, and is capped at `params.blockHeight`. A bigger plot gives a taller building, so the big sub-topics stand out.
+
+What `checkGuarantees` and `checkFrame` check on top of the canopy's guarantees:
+
+- Plots stay inside their quarter's table, buildings inside their plot, and no two buildings share ground.
+- No face is steeper than `slope`, so a building never covers its neighbour, the quarter or another crown.
+- Leaves on a building lie on its sides, terraces and roof faces, never overlap and never leave it. Every node still gets a leaf: a building whose plot is too small for its leaves is not drawn, and its nodes go to the quarter.
+- A building's name sits on its roof and shows from the building's `labelZoom` on (roofs are sized for `params.buildingZoom`, 6 times the overview by default). Names of quarters and buildings never touch. A name that would not fit stays hidden.
+
+In the lens the quarter names of the focused region show as soon as the camera has moved in, and its building names come closer: most need a little more zoom, few need none. Search, selection, routes, the time dial, fallen leaves and the morph treat a leaf on a building like any other leaf. Hovering a building gives `renderTooltip` a hit `{ type: "building", id, region, quarter }`, a click opens the lens on its region, a double click flies to it, and `flyTo` and `screenOf` take a building id. The outline tree gets a level for buildings between topics and nodes.
+
+Levels below the third fold into their building. A region with fewer than three topics keeps them when one of them carries buildings. On a viewport so narrow that small regions are folded into one group, the buildings of a folded region are not drawn and their nodes are leaves of its tuft.
+
 ## React
 
 ```tsx
@@ -92,7 +132,7 @@ The component fills its parent. Every stateful prop works controlled (value plus
 
 Without React, `createCanopy(container, options)` from `@shiftbloom-studio/webgl-voronoi3d/three` takes the same options and returns the same handle plus `update(options)` and `dispose()`.
 
-Controls: drag to turn and tilt, wheel or pinch to zoom at the pointer, right drag or shift drag to pan, click a title to open the lens on its region (again, or Esc, to close it), click a leaf to select it, double click to fly to a topic; below ground, click a hub to select it. Keys on the canvas: `+` `-` zoom, `q` `e` turn, `r` `f` tilt, `0` reset, `d` depth, arrows step to the neighbouring region, Enter opens it. The canvas is hidden from assistive technology; an outline tree (regions, topics, nodes) with WAI-ARIA tree keys mirrors it and drives the lens and the selection (`showOutline` shows it as a panel). The view renders only on input or while it settles.
+Controls: drag to turn and tilt, wheel or pinch to zoom at the pointer, right drag or shift drag to pan, click a title to open the lens on its region (again, or Esc, to close it), click a leaf to select it, double click to fly to a topic or a building; below ground, click a hub to select it. Keys on the canvas: `+` `-` zoom, `q` `e` turn, `r` `f` tilt, `0` reset, `d` depth, arrows step to the neighbouring region, Enter opens it. The canvas is hidden from assistive technology; an outline tree (regions, topics, buildings, nodes) with WAI-ARIA tree keys mirrors it and drives the lens and the selection (`showOutline` shows it as a panel). The view renders only on input or while it settles.
 
 ## Development
 
@@ -100,8 +140,8 @@ Controls: drag to turn and tilt, wheel or pinch to zoom at the pointer, right dr
 nvm use
 npm ci
 npm run check
-npm run playground    # sample grove at http://localhost:5178 (?vanilla=1 for the plain renderer)
-npm run test:browser  # mounts the component in Chromium and checks the guarantees after drag, zoom, lens and search
+npm run playground    # sample grove with a city at http://localhost:5178 (?vanilla=1 plain renderer, ?city=0 no buildings, ?big=1 5000 notes)
+npm run test:browser  # mounts the component in Chromium and checks the guarantees after drag, zoom, lens and search (PW_PORT moves the port)
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). Security reports: [SECURITY.md](SECURITY.md).
