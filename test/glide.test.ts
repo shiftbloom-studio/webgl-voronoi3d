@@ -116,3 +116,29 @@ describe("the morph glides", () => {
     });
   });
 });
+
+describe("regions that change places", () => {
+  // Laid out again from other places, two regions can end up where the other was. Their sites then pass each
+  // other on the way, and where two sites meet one cell has nothing left: it used to take the whole bed for a
+  // frame or two while it asked for room.
+  const data = grove(7);
+  const viewport: Viewport = { width: 1112, height: 792 };
+  const overview = layoutCanopy(data, viewport, measure);
+
+  for (const [one, other] of [
+    ["garden", "music"],
+    ["finance", "library"],
+    ["kitchen", "travel"],
+  ] as const) {
+    it(`${one} and ${other} pass each other without a jump`, () => {
+      const swapped = layoutCanopy(data, viewport, measure, { previous: { sites: { ...overview.sites, [one]: overview.sites[other]!, [other]: overview.sites[one]! } } });
+      const far = (id: string) => Math.hypot(swapped.sites[id]![0] - overview.sites[id]![0], swapped.sites[id]![1] - overview.sites[id]![1]) / overview.params.bedRadius;
+      expect(far(one) + far(other), "the two did change places").toBeGreaterThan(0.5);
+      const frames = framesOf(overview, swapped);
+      const worst = steps(frames, swapped);
+      expect(worst.region, worst.at).toBeLessThan(AREA);
+      expect(worst.tuft, worst.at).toBeLessThan(TUFT);
+      for (const [i, frame] of frames.entries()) if (i % 3 === 0) expect(kinds(checkFrame(frame, swapped)), `frame ${i}`).toEqual({});
+    });
+  }
+});
