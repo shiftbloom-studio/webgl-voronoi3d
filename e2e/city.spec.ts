@@ -71,9 +71,11 @@ test("building names show from their label zoom on, on their roofs, clear of eve
     expectApart(await shownLabels(page));
   }
   await info.attach("building names", { body: await page.screenshot(), contentType: "image/png" });
-  // Just below its zoom the name is gone again: it never shows where it would not fit.
-  await page.evaluate((x) => window.__canopy!.setView({ zoom: x.labelZoom * 0.9 }, false), b);
+  // Below its label zoom a name shows only where its roof holds it as the view is now, so just below it the
+  // name may stay. Back at the lens camera no roof is large enough for a name, and it is gone.
+  await page.evaluate(() => window.__canopy!.setView({ zoom: 1 }, false));
   await expect(name).toHaveCSS("opacity", "0");
+  expect(await page.evaluate(() => [...document.querySelectorAll<HTMLElement>("[data-building]")].filter((el) => getComputedStyle(el).opacity !== "0").length)).toBe(0);
 });
 
 test("hover gives a building hit, a click opens its district, a double click flies to it", async ({ page }) => {
