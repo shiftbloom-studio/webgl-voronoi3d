@@ -342,7 +342,9 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     });
     if (focus && !layout.regions.some((r) => r.id === focus)) {
       // The focused region is gone (folded into a group, or no longer given): the camera leaves the lens too.
+      // The host hears of it too: a group that only a lens made was announced by the click on it a moment ago.
       focus = null;
+      opts.onFocusChange?.(null);
       setTarget(lensView());
     }
     neighbours = linkNeighbours(opts.links ?? []);

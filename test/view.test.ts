@@ -58,6 +58,10 @@ describe("lens camera", () => {
       [{ width: 760, height: 900 }, 7],
       [{ width: 1600, height: 700 }, 21],
       [{ width: 1280, height: 800 }, 7],
+      // Lenses that open and still have names asking for more: the first three screens have none left, since a
+      // region that kept its overview size in the lens (which is where their capped names came from) now grows.
+      [{ width: 560, height: 700 }, 21],
+      [{ width: 1024, height: 600 }, 7],
     ] as const) {
       const data = grove(seed);
       const overview = layoutCanopy(data, vp, measure);

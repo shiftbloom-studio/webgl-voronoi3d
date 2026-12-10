@@ -47,6 +47,13 @@ const FOCUS_SHARE_MAX = 0.72;
 export const LENS_LIST = { max: 8, line: 17, width: 220 } as const;
 /** A focused region with this many notes or more takes the full lens share; fewer take less, down to half of it. */
 const LENS_FULL = 80;
+/**
+ * A region in the lens has opened when it holds this many times the area it has in the overview (a fifth wider),
+ * and is then taken as it is. One that does not get there asks for LENS_GROWTH times that area, or for the largest
+ * share a lens takes when that is less, and the smallest other regions fold until it has all but 6 % of it.
+ */
+const LENS_OPEN = 1.45;
+const LENS_GROWTH = 1.6;
 
 /** Room on a quarter: a node on a building takes this much of the room a node on the quarter's ring takes, and every building this much on top. */
 const CITY_NODE = 1.7;
@@ -201,7 +208,7 @@ export function layoutCanopy(input: { regions: RegionInput[]; nodes: NodeInput[]
   };
 
   const previousSites = options.previous?.sites ?? {};
-  const solveTop = (top: Top[], fit: number, focusShare: number) => {
+  const solveTop = (top: Top[], fit: number, focusShare: number, folding = false) => {
     const sizes = top.map(titleSize);
     const discs = sizes.map((s) => labelDisc(s.width, s.height, viewport, 1, p) * 1.06);
     const floors = discs.map((d) => Math.PI * d * d * 3.4);
@@ -217,6 +224,9 @@ export function layoutCanopy(input: { regions: RegionInput[]; nodes: NodeInput[]
       const want = Math.max(targets[fi]!, focusShare * bedArea);
       const others = top.reduce((s, t, i) => s + (i === fi ? 0 : share(t) * boost[i]!), 0);
       const left = Math.max(0, bedArea - want - floors.reduce((s, f, i) => s + (i === fi ? 0 : f), 0));
+      // While regions fold to make room for the lens: as long as the lens and the floors of the others are more
+      // than the bed, the next fold is tried at once.
+      if (folding && !left) return null;
       targets = top.map((t, i) => (i === fi ? want : floors[i]! + (left * share(t) * boost[i]!) / Math.max(others, 1)));
     }
 
@@ -278,27 +288,54 @@ export function layoutCanopy(input: { regions: RegionInput[]; nodes: NodeInput[]
   // A set of regions is accepted only when every heart holds its title.
   let top = prepared;
   let built: ReturnType<typeof buildRegions> = null;
+  // The lens grows a region from the size it has without it: the one on screen when the lens opens from an
+  // overview, else the one this set of regions gives it. `plain` is the first layout found that did not get there.
+  const shown = options.previous && "regions" in options.previous && !options.previous.focus ? options.previous.regions.find((r) => r.id === options.focus) : undefined;
+  let from = shown ? Math.abs(polyArea(shown.cell)) : 0;
+  let plain: { built: NonNullable<ReturnType<typeof buildRegions>>; top: Top[]; nodeRegion: Record<string, string> } | null = null;
   for (;;) {
     // In the lens a smaller lens is better than more folding: the focus shrinks before anything is grouped.
-    // Last resort: the region keeps its overview size and its topic names wait for the zoom, as everywhere else.
+    // It does not shrink to nothing: a region that is clicked opens (LENS_OPEN). When the other titles leave no
+    // room for that, the smallest regions fold into the group while the lens is open, and come back when it closes.
+    // Last resort, with one other region left: the region keeps its overview size and its topic names wait for
+    // the zoom, as everywhere else.
     // The lens grows with what the region holds: a handful of notes does not need half the bed.
     const lensTop = top.find((t) => t.input.id === options.focus);
     const content = lensTop ? Math.min(1, Math.max(0.5, Math.sqrt(count(lensTop) / LENS_FULL))) : 1;
     const shares = lensTop ? [1, 0.75, 0.5, -1].map((f) => f * p.focusShare * content) : [-1];
+    // One set of regions is solved once per share: the search below can ask for the same one again.
+    const solved = new Map<number, ReturnType<typeof buildRegions>>();
     const attempt = (share: number) => {
+      if (solved.has(share)) return solved.get(share)!;
+      solved.set(share, null);
       for (const fit of [1.9, 1.45]) {
-        const result = solveTop(top, fit, Math.max(0, share));
+        const result = solveTop(top, fit, Math.max(0, share), Boolean(plain));
         const b = result && buildRegions(top, result, false, share >= 0);
-        if (b) return b;
+        if (b) {
+          solved.set(share, b);
+          return b;
+        }
       }
       return null;
     };
-    for (const share of shares) {
-      built = attempt(share);
+    const areaOf = (b: NonNullable<ReturnType<typeof buildRegions>>) => Math.abs(polyArea(b.regions.find((r) => r.id === options.focus)!.cell));
+    // The share of the bed an open lens asks for at least, once the size without the lens is known.
+    const least = () => Math.min(LENS_GROWTH * from, Math.max(from, FOCUS_SHARE_MAX * bedArea)) / bedArea;
+    const judged = Boolean(lensTop) && top.length > 1;
+    // The shares as they are until something can be drawn; from then on only shares large enough to open the region.
+    const ladder = [...(plain ? [] : shares.map((s) => [s, false] as const)), ...(judged ? shares.filter((s) => s > 0).map((s) => [s, true] as const) : [])];
+    const tried = new Set<number>();
+    for (const [share, raise] of ladder) {
+      // A share that was drawn and did not open the region: the smaller ones below it will not either.
+      if (raise ? !from : plain) continue;
+      const ask = raise ? Math.max(share, least()) : share;
+      if (tried.has(ask)) continue;
+      tried.add(ask);
+      built = attempt(ask);
       if (!built) continue;
       // The lens promises every topic name at once. Names still short: a larger share, up to 72 % of the bed.
       // Radii grow with the root of the share, so a region further off than that keeps its label zooms.
-      let s = share;
+      let s = ask;
       for (;;) {
         const worst = Math.max(1, ...built.tufts.filter((tf) => tf.region === options.focus && tf.label).map((tf) => tf.labelZoom));
         if (s <= 0 || worst <= 1 + 1e-9 || s >= FOCUS_SHARE_MAX || worst * worst * s > FOCUS_SHARE_MAX) break;
@@ -307,7 +344,22 @@ export function layoutCanopy(input: { regions: RegionInput[]; nodes: NodeInput[]
         if (!wider) break;
         built = wider;
       }
+      if (judged) {
+        // A set of regions that can only be drawn with the lens has no size to grow from, and is taken as it is.
+        const without = from ? null : ask < 0 ? built : attempt(-1);
+        if (without) from = areaOf(without);
+        if (from && areaOf(built) < Math.min(LENS_OPEN * from, 0.94 * least() * bedArea)) {
+          plain ??= { built, top, nodeRegion: { ...nodeRegion } };
+          built = null;
+          continue;
+        }
+      }
       break;
+    }
+    if (!built && plain && top.length <= 2) {
+      // Nothing is left to fold but the region itself: the grove is drawn as it was first found.
+      ({ built, top } = plain);
+      Object.assign(nodeRegion, plain.nodeRegion);
     }
     if (built || top.length <= 1) break;
     top = group(top, nodesOf, nodeRegion, buildingsOf, count, more, options.focus ?? null);

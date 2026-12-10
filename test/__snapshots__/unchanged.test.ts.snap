@@ -12,7 +12,7 @@ exports[`without level-3 regions the layout is what it was before the city > len
 
 exports[`without level-3 regions the layout is what it was before the city > lens on library, seed 7 1`] = `"049a894d73b050410b5d8a221332b0ae8b9379093b0bc817cf7651d5e33962ce"`;
 
-exports[`without level-3 regions the layout is what it was before the city > lens on studio, seed 99 1`] = `"2ae43e05f60f4305d4f46ce13838df4806253844ea7a816530ef1fc2d7aa6d33"`;
+exports[`without level-3 regions the layout is what it was before the city > lens on studio, seed 99 1`] = `"4faf4bbe8d7cd3f715fbc9557849aca11d6f4e7a2af9435b653dc5b792393b41"`;
 
 exports[`without level-3 regions the layout is what it was before the city > panel inset, seed 21 1`] = `"ba29f6564f33b4a374cc1fda51a7617ce2e2a7bd9dde77745ca14b5f20d54fe2"`;
 
