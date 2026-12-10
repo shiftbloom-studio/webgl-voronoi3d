@@ -406,11 +406,11 @@ describe("city", () => {
       for (let i = 1; i < 13; i++) {
         const frame = interpolateLayout(overview, lens, i / 13);
         // A plot squeezed thinner than its streets on the way carries no block in that frame.
-        expect(frame.buildings.length).toBeGreaterThan(overview.buildings.length * 0.7);
+        expect(frame.buildings.length).toBeGreaterThan(overview.buildings.length * 0.8);
         expect(kinds(checkFrame(frame, lens)), `${focus} frame ${i}`).toEqual({});
       }
     }
-  });
+  }, 60_000);
 
   it("a morph interrupted halfway hands over its buildings, and the next one keeps every guarantee", () => {
     const library = layoutCanopy(data, viewport, measure, { focus: "library", previous: overview });

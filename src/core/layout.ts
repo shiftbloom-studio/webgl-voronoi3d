@@ -564,7 +564,7 @@ function makeQuarter(
   { p, viewport, measure, focused, plazaZoom, lines }: { p: Params; viewport: Viewport; measure: Measure; focused: boolean; plazaZoom: number; lines: string[] },
 ): { tuft: PendingTuft; buildings: PendingBuilding[]; moved: [string, string][] } {
   // What the plaza has to hold: the name's disc at the zoom the name is promised for (in the lens, the lens camera's).
-  const plazaNeed = tableRadius / plazaZoom;
+  let plazaNeed = tableRadius / plazaZoom;
   const weights = blocks.map((b) => CITY_NODE * b.nodes.length + CITY_PLOT);
   const sumW = weights.reduce((s, w) => s + w, 0);
   const r = incircle(poly).r;
@@ -583,7 +583,11 @@ function makeQuarter(
   // The buildings are what the table is for: the plaza takes the room its name needs and no more, at most a
   // quarter of the table, or `plazaShare` in the lens, where the name is promised as soon as the lens has opened.
   // A name too long for that waits for the zoom, as names do everywhere else.
-  const plazaMax = (focused ? p.plazaShare : 0.25) * tableArea;
+  // On a screen so small that the name would stay hidden even on the largest plaza the lens allows (a phone),
+  // a large plaza is empty ground: it is sized as outside the lens, and the name waits for the zoom.
+  const promisedHere = focused && Math.PI * plazaNeed * plazaNeed <= 2.2 * p.plazaShare * tableArea;
+  if (focused && !promisedHere) plazaNeed = tableRadius / (PLAZA_ZOOM * p.focusZoom);
+  const plazaMax = (promisedHere ? p.plazaShare : 0.25) * tableArea;
   let plazaTarget = Math.min(plazaMax, Math.PI * plazaNeed * plazaNeed * 1.15 + 1e-6);
   // With four buildings or more the plaza is the square in the middle. With fewer it takes a place in the ring
   // like a building: a cell pinned to the middle of two or three others cannot get smaller than its share.
