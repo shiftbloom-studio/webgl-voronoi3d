@@ -7,7 +7,7 @@
 import type { Block, BuildingForm } from "./block.js";
 import { blockOn } from "./city.js";
 import { crown, type Crown } from "./crown.js";
-import { type Polygon, type Vec2, incircle, insetPoly, polyArea, powerCells } from "./geometry.js";
+import { type Polygon, type Vec2, incircle, insetPoly, polyArea, powerCells, reach } from "./geometry.js";
 import type { BuildingLayout, CanopyLayout, CityLayout, HeartLayout, RegionLayout, TuftLayout } from "./types.js";
 
 export interface FrameRegion {
@@ -215,7 +215,12 @@ function blend(a: CanopyLayout, b: CanopyLayout, k: number): { frame: CanopyFram
   return { frame: { k: t, regions, tufts, buildings }, layout };
 }
 
-/** A quarter's city in the frame of its own table (incircle centre at the origin, table radius 1), so it scales and moves with the tuft. */
+/**
+ * A quarter's city in the frame of its own table, so it scales and moves with the tuft. A site is kept as its
+ * direction from the table's centre and how far it is toward the rim that way (0 at the centre, 1 on the rim).
+ * A table that gets long and thin on its way keeps its sites spread over its whole length; measured by the
+ * table's inradius they bunched up in the middle, and the plots around them were slivers without a block.
+ */
 interface CitySpec {
   tableShare: number;
   minRing: number;
@@ -227,6 +232,21 @@ interface CitySpec {
   /** Roof radius each name asks for, in world units (it does not scale with the tuft). */
   roofRadius: number[];
   forms: (BuildingForm | null)[];
+}
+
+/** A point on the table as direction times its share of the way to the rim. */
+function toRim(table: Polygon, c: Vec2, v: Vec2): Vec2 {
+  const d = Math.hypot(v[0] - c[0], v[1] - c[1]);
+  if (d < 1e-9) return [0, 0];
+  const far = reach(table, c, (v[0] - c[0]) / d, (v[1] - c[1]) / d);
+  return Number.isFinite(far) && far > 1e-9 ? [(v[0] - c[0]) / far, (v[1] - c[1]) / far] : [0, 0];
+}
+
+function fromRim(table: Polygon, c: Vec2, u: Vec2): Vec2 {
+  const d = Math.hypot(u[0], u[1]);
+  if (d < 1e-9) return [c[0], c[1]];
+  const far = reach(table, c, u[0] / d, u[1] / d);
+  return Number.isFinite(far) ? [c[0] + u[0] * far, c[1] + u[1] * far] : [c[0], c[1]];
 }
 
 const specCache = new WeakMap<TuftLayout, CitySpec | null>();
@@ -243,7 +263,7 @@ function specOf(tuft: TuftLayout | undefined): CitySpec | null {
         tableShare: city.tableShare,
         minRing: city.minRing,
         ids: city.sub.ids,
-        sites: city.sub.sites.map((v): Vec2 => [(v[0] - cr.c[0]) / s, (v[1] - cr.c[1]) / s]),
+        sites: city.sub.sites.map((v) => toRim(cr.table, cr.c, v)),
         weights: city.sub.weights.map((w) => w / (s * s)),
         shares: powerCells(cr.table, city.sub.sites, city.sub.weights).map((c) => (c.length ? Math.abs(polyArea(c)) : 0) / area),
         roofRadius: city.sub.roofRadius,
@@ -273,15 +293,13 @@ function cityOn(tuft: { id: string; region: string }, cr: Crown, spec: CitySpec,
   const table = cr.table;
   const s = cr.tableRadius;
   if (table.length < 3 || s <= 1e-9) return undefined;
-  const sites = spec.sites.map((v): Vec2 => [cr.c[0] + v[0] * s, cr.c[1] + v[1] * s]);
+  const sites = spec.sites.map((v) => fromRim(table, cr.c, v));
   const weights = spec.weights.map((w) => w * s * s);
   const area = Math.abs(polyArea(table));
-  const cells = fitWeights(
-    table,
-    sites,
-    weights,
-    spec.shares.map((x) => Math.max(x, 1e-4) * area),
-  );
+  const targets = spec.shares.map((x) => Math.max(x, 1e-4) * area);
+  // Weights lerped between two layouts can leave a plot with no ground at all, and uncapped steps from there
+  // run away instead of bringing it back. Capped at the distance to the nearest site, every site keeps a plot.
+  const cells = fitWeights(table, sites, weights, targets, 8, true);
   const drawn: string[] = [];
   for (let k = 1; k < cells.length; k++) {
     const id = spec.ids[k];
@@ -398,16 +416,24 @@ function subTufts(
  * Weight-only treemap steps with fixed sites: cells move toward their target areas. Changes `W` in place.
  * Usually a few steps; a cell still far off (squeezed out by its neighbours mid-morph) gets up to three times as many.
  */
-function fitWeights(B: Polygon, S: Vec2[], W: number[], T: number[], iterations = 8): Polygon[] {
-  let cells = powerCells(B, S, W);
+function fitWeights(B: Polygon, S: Vec2[], W: number[], T: number[], iterations = 8, capped = false): Polygon[] {
   const R = W.map((w) => Math.sqrt(Math.max(w, 0)));
+  // A radius no larger than the distance to the nearest other site keeps the site inside its own cell.
+  const cap = S.map((s, i) => (capped ? S.reduce((m, o, j) => (j === i ? m : Math.min(m, Math.hypot(s[0] - o[0], s[1] - o[1]))), Infinity) : Infinity));
+  if (capped) {
+    for (let i = 0; i < S.length; i++) {
+      R[i] = Math.max(1e-6, Math.min(R[i]!, cap[i]!));
+      W[i] = R[i]! * R[i]!;
+    }
+  }
+  let cells = powerCells(B, S, W);
   for (let it = 0; it < iterations * 3; it++) {
     let worst = 0;
     for (let i = 0; i < S.length; i++) {
       const area = cells[i]!.length ? Math.abs(polyArea(cells[i]!)) : 0;
       worst = Math.max(worst, Math.abs(area - T[i]!) / T[i]!);
       const f = Math.min(1.2, Math.max(0.83, Math.sqrt(T[i]! / Math.max(area, T[i]! * 0.02))));
-      R[i] = Math.max(1e-6, R[i]! * f);
+      R[i] = Math.max(1e-6, Math.min(R[i]! * f, cap[i]!));
       W[i] = R[i]! * R[i]!;
     }
     if (worst < 0.01 || (it >= iterations && worst < 0.2)) break;
