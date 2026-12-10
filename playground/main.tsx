@@ -1,17 +1,20 @@
 // SPDX-License-Identifier: MIT
 //
-// Playground with the seeded sample grove. ?vanilla=1 mounts createCanopy directly instead of the React component.
+// Playground with the seeded sample grove and its city. ?vanilla=1 mounts createCanopy directly instead of the React
+// component, ?city=0 shows the grove without buildings, ?big=1 the large grove (about 5000 notes on 300 buildings).
 
 import { useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { Canopy } from "../src/three/index.js";
 import { createCanopy } from "../src/three/index.js";
 import { Voronoi3D, type Voronoi3DHandle } from "../src/react/index.js";
+import { bigCity, cityGrove } from "../test/fixtures/city.js";
 import { grove, groveLinks } from "../test/fixtures/grove.js";
 
 const qs = new URLSearchParams(location.search);
 const seed = Number(qs.get("seed") ?? 7);
-const sample = grove(seed, Number(qs.get("scale") ?? 1));
+const scale = Number(qs.get("scale") ?? 1);
+const sample = qs.get("big") === "1" ? bigCity(seed) : qs.get("city") === "0" ? grove(seed, scale) : cityGrove(seed, scale);
 // Every 14th note was replaced: it lies on the ground as leaf litter.
 const data = { ...sample, nodes: sample.nodes.map((n, i) => (i % 14 === 5 ? { ...n, state: "fallen" as const } : n)) };
 const links = groveLinks(data, seed);
