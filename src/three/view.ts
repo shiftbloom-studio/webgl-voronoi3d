@@ -4,7 +4,8 @@
 
 import { type Basis, fitZoom, viewBasis } from "../core/camera.js";
 import type { Vec2 } from "../core/geometry.js";
-import type { Inset, Params } from "../core/types.js";
+import { LENS_REACH, LENS_ZOOM, lensFit } from "../core/layout.js";
+import type { CanopyLayout, Inset, Params, RegionLayout } from "../core/types.js";
 
 export interface View {
   azimuth: number;
@@ -98,4 +99,35 @@ export function viewOn(v: View, s: Screen, p: Params, x: number, h: number, z: n
   const u = x * b.up[0] + h * b.up[1] + z * b.up[2];
   // ox + r*z must be the safe centre: center[0] = -r; oy - u*z likewise, with the ground offset.
   return clampView({ ...next, center: [-r, -u - (p.trunk * Math.sin(next.tilt)) / 2] }, p);
+}
+
+/**
+ * How far the lens camera moves in on a region (x overview), seen from `at`. The region and the ground under it
+ * fill the safe rectangle; when topic names need more, the camera goes a little further, and the rest of the
+ * names wait for the zoom.
+ */
+export function lensZoom(layout: CanopyLayout, r: RegionLayout, at: View, screen: Screen): number {
+  const p = layout.params;
+  const fit = lensFit(p, r.poly, r.c);
+  const need = Math.max(1, ...layout.tufts.filter((t) => t.region === r.id && t.label && Number.isFinite(t.labelZoom)).map((t) => t.labelZoom));
+  let furthest = fit * LENS_REACH.topics;
+  if (layout.tufts.some((t) => t.region === r.id && t.city)) {
+    // A region with buildings only; a region of plain topics keeps the camera it always had. `lensFit` is the
+    // same whichever way the bed is turned. As the view is now the region often leaves room on screen (a wide
+    // screen, a region longer one way than the other): names may take the camera that far.
+    const flat = projection({ ...at, zoom: 1, center: [0, 0] }, screen, p);
+    const mid = toScreen(flat, r.c[0], -p.trunk * 0.35, r.c[1]);
+    let w = 1;
+    let h = 1;
+    for (const q of r.poly) {
+      for (const y of [0, -p.trunk * 0.7]) {
+        const s = toScreen(flat, q[0], y, q[1]);
+        w = Math.max(w, Math.abs(s[0] - mid[0]));
+        h = Math.max(h, Math.abs(s[1] - mid[1]));
+      }
+    }
+    const safe = safeRect(screen);
+    furthest = Math.max(fit * LENS_REACH.city, Math.min(safe.w / (2 * w), safe.h / (2 * h)) * 0.94);
+  }
+  return Math.min(LENS_ZOOM, Math.max(1, Math.min(Math.max(fit, need * 1.002), furthest)));
 }

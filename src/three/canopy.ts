@@ -7,7 +7,7 @@ import * as THREE from "three";
 import { fitZoom } from "../core/camera.js";
 import { type Violation, checkFrame, checkGuarantees, leafRing, titleScale } from "../core/check.js";
 import { type Vec2, contains, polyArea } from "../core/geometry.js";
-import { LENS_LIST, LENS_REACH, LENS_ZOOM, layoutCanopy, lensFit, regionNeighbours, resolveParams } from "../core/layout.js";
+import { LENS_LIST, LENS_ZOOM, layoutCanopy, regionNeighbours, resolveParams } from "../core/layout.js";
 import { type CanopyFrame, frameOf, interpolateLayout, layoutAt } from "../core/morph.js";
 import { MORPH, bloomEase, regrowOf, searchBoost } from "../core/motion.js";
 import { type CorridorGraph, type RhizomeLayout, corridorGraph, routeRhizome } from "../core/rhizome.js";
@@ -28,7 +28,7 @@ import {
   underBuffers,
 } from "./mesh.js";
 import { DEFAULT_STRINGS, type Strings, type Theme, canvasMeasure, resolveTheme } from "./theme.js";
-import { DEFAULT_VIEW, type Projection, type Screen, type View, clampView, projection, safeRect, toPlan, toScreen, viewOn, zoomAt } from "./view.js";
+import { DEFAULT_VIEW, type Projection, type Screen, type View, clampView, lensZoom, projection, safeRect, toPlan, toScreen, viewOn, zoomAt } from "./view.js";
 
 export interface CanopyHit {
   type: "node" | "region" | "hub" | "building";
@@ -1203,27 +1203,8 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     // below it. Zoomed so the region and the ground under it fill the safe rectangle.
     const p = layout.params;
     tiltBeforeLens ??= target.tilt;
-    const fit = lensFit(p, r.poly, r.c);
-    const need = Math.max(1, ...layout.tufts.filter((t) => t.region === r.id && t.label && Number.isFinite(t.labelZoom)).map((t) => t.labelZoom));
-    // The whole region stays in view: topic names that need more than a little past that wait for the zoom.
-    const reach = layout.tufts.some((t) => t.region === r.id && t.city) ? LENS_REACH.city : LENS_REACH.topics;
     const at = { ...target, tilt: p.maxTilt };
-    // `lensFit` is the same whichever way the bed is turned. As the view is now the region often leaves room on
-    // screen (a wide screen, a region longer one way than the other): names may take the camera that far.
-    const flat = projection({ ...at, zoom: 1, center: [0, 0] }, screen, p);
-    const mid = toScreen(flat, r.c[0], -p.trunk * 0.35, r.c[1]);
-    let w = 1;
-    let h = 1;
-    for (const q of r.poly) {
-      for (const y of [0, -p.trunk * 0.7]) {
-        const s = toScreen(flat, q[0], y, q[1]);
-        w = Math.max(w, Math.abs(s[0] - mid[0]));
-        h = Math.max(h, Math.abs(s[1] - mid[1]));
-      }
-    }
-    const safe = safeRect(screen);
-    const onScreen = Math.min(safe.w / (2 * w), safe.h / (2 * h)) * 0.94;
-    const zoom = Math.min(LENS_ZOOM, Math.max(1, Math.min(Math.max(fit, need * 1.002), Math.max(fit * reach, onScreen))));
+    const zoom = lensZoom(layout, r, at, screen);
     // On a small screen the heart can be too small for its list even then: the camera moves in on the heart instead,
     // until the title and the first three notes fit.
     const count = Math.min(3, listedNotes(r.id).length);
