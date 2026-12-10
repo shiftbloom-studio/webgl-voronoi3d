@@ -6,28 +6,24 @@ import { describe, expect, it } from "vitest";
 import {
   BUILDING_FORMS,
   DEG,
-  LENS_REACH,
-  LENS_ZOOM,
   type BuildingForm,
   type RegionInput,
   type Viewport,
-  block,
   checkFrame,
   checkGuarantees,
   formFor,
-  footprint,
   frameOf,
   guaranteeHolds,
   insetOf,
   interpolateLayout,
   layoutAt,
   layoutCanopy,
-  lensFit,
   polyArea,
   regularPolygon,
   resolveParams,
-  wrapName,
 } from "../src/index.js";
+import { block, footprint } from "../src/core/block.js";
+import { LENS_REACH, LENS_ZOOM, lensFit, wrapName } from "../src/core/layout.js";
 import { DENSE, HINTED, MANY_SMALL, ONE_HUGE, bigCity, cityGrove, denseCity } from "./fixtures/city.js";
 import { grove, measure } from "./fixtures/grove.js";
 

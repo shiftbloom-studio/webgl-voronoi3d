@@ -4,14 +4,14 @@ export type { Territory, Territories, TerritoryOptions } from "./territories.js"
 export type { TerritoryEdge, TerritoryNode } from "./types.js";
 export { seeded } from "./random.js";
 
-export { DEFAULT_PARAMS, LENS_REACH, LENS_ZOOM, layoutCanopy, lensFit, overviewZoom, regionNeighbours, resolveParams, wrapName } from "./core/layout.js";
+export { DEFAULT_PARAMS, layoutCanopy, overviewZoom, regionNeighbours, resolveParams } from "./core/layout.js";
 export { type CorridorGraph, type PlacedHub, type RhizomeLayout, type Strand, corridorGraph, routeRhizome } from "./core/rhizome.js";
 export { MORPH, bloomEase, cubicBezier, regrowOf, searchBoost } from "./core/motion.js";
 export { type CanopyFrame, type FrameBuilding, type FrameRegion, type FrameTuft, frameOf, interpolateLayout, layoutAt } from "./core/morph.js";
 export { type CheckView, type Violation, type ViolationKind, checkFrame, checkGuarantees, defaultViews, leafRing, titleScale } from "./core/check.js";
 export { type Basis, DEG, dropToPlane, fitZoom, guaranteeHolds, labelDisc, labelDiscPx, project, safeSize, viewBasis, worstSquash } from "./core/camera.js";
 export { type Crown, type Facet, type LeafOptions, type LeafSlot, crown, crownHeight, fitPitch, leafSlots } from "./core/crown.js";
-export { BUILDING_FORMS, type Block, type BlockCap, type BlockRect, type BuildingForm, type FaceLook, block, blockHeight, footprint, formFor } from "./core/block.js";
+export { BUILDING_FORMS, type Block, type BlockCap, type BlockRect, type BuildingForm, type FaceLook, formFor } from "./core/block.js";
 export {
   type Circle,
   type Edge,
