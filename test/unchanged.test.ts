@@ -9,11 +9,15 @@ import { describe, expect, it } from "vitest";
 import { type CanopyLayout, type LayoutOptions, type Viewport, layoutCanopy } from "../src/index.js";
 import { grove, measure } from "./fixtures/grove.js";
 
-/** The layout as it was serialised before the city: without the (empty) list of buildings, numbers to 1e-9. */
+/**
+ * The layout as it was serialised before the city, numbers to 1e-9. The city added two things to every layout,
+ * and both are taken out again here: the list of buildings (which must be empty) and its three parameters.
+ */
 function digest(layout: CanopyLayout): string {
   const { buildings, ...rest } = layout as CanopyLayout & { buildings?: unknown[] };
   expect(buildings ?? []).toEqual([]);
-  const json = JSON.stringify(rest, (_, v) => (typeof v === "number" && Number.isFinite(v) ? Math.round(v * 1e9) / 1e9 : v));
+  const { gapBlock: _g, blockHeight: _h, buildingZoom: _z, ...params } = rest.params as CanopyLayout["params"] & Record<string, unknown>;
+  const json = JSON.stringify({ ...rest, params }, (_, v) => (typeof v === "number" && Number.isFinite(v) ? Math.round(v * 1e9) / 1e9 : v));
   return createHash("sha256").update(json).digest("hex");
 }
 

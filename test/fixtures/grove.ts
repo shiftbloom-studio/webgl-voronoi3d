@@ -81,5 +81,6 @@ export function groveLinks(data: { nodes: NodeInput[]; hubs: HubInput[] }, seed 
 export const measure: Measure = (text, role) => {
   if (role === "title") return { width: text.length * 7.6 + 18, height: 22 };
   if (role === "caption") return { width: text.length * 6.1 + 18, height: 14 };
+  if (role === "building") return { width: text.length * 6.1 + 10, height: 16 };
   return { width: text.length * 6.7 + 14, height: 20 };
 };
