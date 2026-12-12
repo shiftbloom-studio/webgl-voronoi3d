@@ -3,13 +3,14 @@
 // <Voronoi3D>: a thin React wrapper over createCanopy. Every stateful prop works controlled
 // (pass the value and its onChange) or uncontrolled (pass a default, or nothing).
 
-import { type JSX, type ReactNode, type Ref, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { type JSX, type ReactNode, type Ref, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import type { Violation } from "../core/check.js";
 import type { RhizomeLayout } from "../core/rhizome.js";
 import type { CanopyLayout, HubInput, Inset, LinkInput, Measure, NodeInput, Params, RegionInput } from "../core/types.js";
 import { type Canopy, type CanopyHit, type Highlight, createCanopy } from "../three/canopy.js";
 import type { Strings, Theme } from "../three/theme.js";
 import type { View } from "../three/view.js";
+import { TIP_GAP, tipPlace } from "./tip.js";
 
 export type { CanopyHit, Highlight, Strings, Theme, View };
 
@@ -64,6 +65,18 @@ export function Voronoi3D(props: Voronoi3DProps): JSX.Element {
   const latest = useRef(props);
   latest.current = props;
   const [tip, setTip] = useState<{ hit: CanopyHit; x: number; y: number } | null>(null);
+  const tipBox = useRef<HTMLDivElement>(null);
+
+  // The tooltip opens below and to the right of the pointer. Where it would be cut by the right or bottom edge
+  // it flips to the other side, and it never leaves the view.
+  useLayoutEffect(() => {
+    const box = tipBox.current;
+    const el = host.current;
+    if (!box || !el || !tip) return;
+    const at = tipPlace(tip.x, tip.y, box.offsetWidth, box.offsetHeight, el.clientWidth, el.clientHeight);
+    box.style.left = `${at.left}px`;
+    box.style.top = `${at.top}px`;
+  });
 
   useEffect(() => {
     const el = host.current;
@@ -146,7 +159,11 @@ export function Voronoi3D(props: Voronoi3DProps): JSX.Element {
 
   return (
     <div ref={host} className={props.className} style={{ position: "relative", width: "100%", height: "100%" }}>
-      {tip && props.renderTooltip ? <div style={{ position: "absolute", left: tip.x + 14, top: tip.y + 14, pointerEvents: "none", zIndex: 1 }}>{props.renderTooltip(tip.hit)}</div> : null}
+      {tip && props.renderTooltip ? (
+        <div ref={tipBox} style={{ position: "absolute", left: tip.x + TIP_GAP, top: tip.y + TIP_GAP, pointerEvents: "none", zIndex: 1 }}>
+          {props.renderTooltip(tip.hit)}
+        </div>
+      ) : null}
     </div>
   );
 }
