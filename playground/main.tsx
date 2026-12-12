@@ -1,17 +1,21 @@
 // SPDX-License-Identifier: MIT
 //
-// Playground with the seeded sample grove. ?vanilla=1 mounts createCanopy directly instead of the React component.
+// Playground with the seeded sample grove and its city. ?vanilla=1 mounts createCanopy directly instead of the React
+// component, ?city=0 shows the grove without buildings, ?big=1 the large grove (about 5000 notes on 300 buildings),
+// ?forms=1 one building of each form, ?dense=1 a large district with long names (the hard case for the lens).
 
 import { useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { Canopy } from "../src/three/index.js";
 import { createCanopy } from "../src/three/index.js";
 import { Voronoi3D, type Voronoi3DHandle } from "../src/react/index.js";
+import { bigCity, cityGrove, denseCity, formsSheet } from "../test/fixtures/city.js";
 import { grove, groveLinks } from "../test/fixtures/grove.js";
 
 const qs = new URLSearchParams(location.search);
 const seed = Number(qs.get("seed") ?? 7);
-const sample = grove(seed, Number(qs.get("scale") ?? 1));
+const scale = Number(qs.get("scale") ?? 1);
+const sample = qs.get("forms") === "1" ? formsSheet(seed) : qs.get("dense") === "1" ? denseCity(seed) : qs.get("big") === "1" ? bigCity(seed) : qs.get("city") === "0" ? grove(seed, scale) : cityGrove(seed, scale);
 // Every 14th note was replaced: it lies on the ground as leaf litter.
 const data = { ...sample, nodes: sample.nodes.map((n, i) => (i % 14 === 5 ? { ...n, state: "fallen" as const } : n)) };
 const links = groveLinks(data, seed);
@@ -21,7 +25,7 @@ const reducedMotion = qs.get("motion") === "0";
 declare global {
   interface Window {
     __data?: typeof data;
-    __canopy?: Pick<Canopy, "checkGuarantees" | "flyTo" | "resetView" | "setView" | "layout" | "view" | "rhizome"> | Voronoi3DHandle;
+    __canopy?: Pick<Canopy, "checkGuarantees" | "flyTo" | "resetView" | "setView" | "screenOf" | "layout" | "view" | "rhizome"> | Voronoi3DHandle;
   }
 }
 
@@ -62,6 +66,7 @@ function App() {
         onSelect={(hit) => setSelected(hit?.id ?? null)}
         highlight={highlight}
         defaultView={view}
+        params={qs.get("forms") === "1" ? { blockHeight: 40 } : undefined}
         reducedMotion={reducedMotion}
         showOutline={outline}
         inset={outline ? { top: 0, right: 0, bottom: 0, left: 284 } : undefined}
