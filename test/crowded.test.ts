@@ -6,50 +6,8 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { type CanopyLayout, type NodeInput, type RegionInput, type Viewport, checkFrame, checkGuarantees, interpolateLayout, layoutCanopy, polyArea } from "../src/index.js";
+import { DESKTOP, SCOPES, memory } from "./fixtures/crowded.js";
 import { grove, measure } from "./fixtures/grove.js";
-
-/** Name and number of notes: six regions that hold the memory, and sixteen that are little more than a name. */
-const SCOPES: [string, number][] = [
-  ["profile", 145],
-  ["shiftbloom", 209],
-  ["cobalt", 159],
-  ["rhizome", 139],
-  ["harbor", 100],
-  ["stem", 98],
-  ["trelliswork", 10],
-  ["va-dispatcher", 7],
-  ["drop", 6],
-  ["convert", 5],
-  ["int-websiteapplication", 5],
-  ["leaf", 4],
-  ["int-website-application", 4],
-  ["petal", 3],
-  ["grow", 3],
-  ["cobalt-desktop-theme", 1],
-  ["int-geoengine", 1],
-  ["trelliswork-it", 1],
-  ["local-dev-environment", 0],
-  ["int-recruiting-notes", 0],
-  ["e2e-probe", 2],
-  ["upstart", 3],
-];
-
-function memory(scopes: [string, number][]): { regions: RegionInput[]; nodes: NodeInput[] } {
-  const regions: RegionInput[] = [];
-  const nodes: NodeInput[] = [];
-  for (const [name, count] of scopes) {
-    regions.push({ id: name, parent: null, label: name, caption: `${count} ${count === 1 ? "note" : "notes"}`, pin: name === "profile" });
-    const topics = count >= 40 ? 5 : count >= 12 ? 2 : 0;
-    for (let t = 0; t < topics; t++) regions.push({ id: `${name}/${t}`, parent: name, label: `topic ${t + 1}` });
-    // Every region holds at least one node, also the ones without a note.
-    const total = Math.max(1, count) + Math.ceil(count / 6);
-    for (let i = 0; i < total; i++) nodes.push({ id: `${name}#${i}`, region: topics && i % 3 ? `${name}/${i % topics}` : name, label: `${name} note ${i}`, rank: 0.5 });
-  }
-  return { regions, nodes };
-}
-
-/** A wide desktop window with a side panel and a header. */
-const DESKTOP: Viewport = { width: 2228, height: 1180, inset: { top: 92, right: 16, bottom: 16, left: 312 } };
 
 /**
  * A region that opens takes at least this many times the area it has in the overview: 1.4 times the area is

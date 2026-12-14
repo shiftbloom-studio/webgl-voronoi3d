@@ -5,6 +5,7 @@
 
 import { describe, expect, it } from "vitest";
 import { type CanopyFrame, type CanopyLayout, type Polygon, type Viewport, checkFrame, frameOf, interpolateLayout, layoutAt, layoutCanopy, polyArea, polyCentroid } from "../src/index.js";
+import { LAPTOP, SCOPES, memory } from "./fixtures/crowded.js";
 import { grove, measure } from "./fixtures/grove.js";
 
 const STEPS = 60;
@@ -147,4 +148,68 @@ describe("regions that change places", () => {
       for (const [i, frame] of frames.entries()) if (i % 3 === 0) expect(kinds(checkFrame(frame, swapped)), `frame ${i}`).toEqual({});
     });
   }
+});
+
+describe("regions that fold end as nothing", () => {
+  // A region on its way out has to be gone when the morph ends, and one on its way in has to start from nothing.
+  // Between sites that stay, a cell kept ground however small its weight got: 3 % of the bed on the last frame
+  // before the lens had opened, and its neighbours took it in one step.
+  const data = grove(7);
+  const viewport: Viewport = { width: 760, height: 900 };
+  const overview = layoutCanopy(data, viewport, measure);
+
+  for (const focus of ["workshop", "travel", "library"]) {
+    it(`the lens on ${focus} opens and closes without a cut at either end`, () => {
+      const lens = layoutCanopy(data, viewport, measure, { focus, previous: overview });
+      expect(lens.regions.find((r) => r.members)?.members?.length, "the lens folds").toBeGreaterThan(0);
+      // Closing goes back to the overview the lens was opened from.
+      for (const [a, b] of [
+        [overview, lens],
+        [lens, overview],
+      ] as const) {
+        const frames = framesOf(a, b);
+        const worst = steps(frames, b);
+        expect(worst.region, worst.at).toBeLessThan(AREA);
+        expect(worst.tuft, worst.at).toBeLessThan(TUFT);
+        expect(worst.move).toBeLessThan(MOVE);
+        for (const [i, frame] of frames.entries()) if (i % 3 === 0) expect(kinds(checkFrame(frame, b)), `frame ${i}`).toEqual({});
+      }
+    });
+  }
+});
+
+describe("in a crowded grove", () => {
+  // Half of the regions are folded in the overview already, and the lens on a region that is little more than
+  // a long name folds most of the rest.
+  const data = memory(SCOPES);
+  const overview = layoutCanopy(data, LAPTOP, measure);
+  const lens = layoutCanopy(data, LAPTOP, measure, { focus: "int-websiteapplication", previous: overview });
+
+  it("the lens folds most of what the overview draws", () => {
+    expect(overview.regions.length).toBeGreaterThan(8);
+    expect(lens.regions.length).toBeLessThan(overview.regions.length - 3);
+  });
+
+  it("opens and closes in one movement", () => {
+    for (const [a, b] of [
+      [overview, lens],
+      [lens, overview],
+    ] as const) {
+      const frames = framesOf(a, b);
+      const worst = steps(frames, b);
+      expect(worst.region, worst.at).toBeLessThan(AREA);
+      expect(worst.move).toBeLessThan(MOVE);
+      for (const [i, frame] of frames.entries()) if (i % 3 === 0) expect(kinds(checkFrame(frame, b)), `frame ${i}`).toEqual({});
+    }
+  });
+
+  it("a lens on another region moves on from it: what comes out of the group does not push the open region aside", () => {
+    const next = layoutCanopy(data, LAPTOP, measure, { focus: "profile", previous: lens });
+    expect(next.regions.length).toBeGreaterThan(lens.regions.length);
+    const frames = framesOf(lens, next);
+    const worst = steps(frames, next);
+    expect(worst.region, worst.at).toBeLessThan(AREA);
+    expect(worst.move).toBeLessThan(MOVE);
+    for (const [i, frame] of frames.entries()) if (i % 3 === 0) expect(kinds(checkFrame(frame, next)), `frame ${i}`).toEqual({});
+  });
 });
