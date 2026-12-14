@@ -13,6 +13,8 @@ import type { BuildingLayout, CanopyLayout, CityLayout, HeartLayout, RegionLayou
 export interface FrameRegion {
   id: string;
   label: string;
+  /** Set when the title is drawn shorter than the label. */
+  title?: string;
   caption: string | undefined;
   poly: Polygon;
   tone: number;
@@ -71,7 +73,7 @@ export function frameOf(layout: CanopyLayout, k = 0): CanopyFrame {
     // A region squeezed to nothing in a layout between two others (layoutAt) has no polygon and is not drawn.
     regions: layout.regions
       .filter((r) => r.poly.length >= 3)
-      .map((r) => ({ id: r.id, label: r.label, caption: r.caption, poly: r.poly, tone: r.tone, titleSize: r.titleSize, heart: r.heart, tufts: r.tufts, ...(holdsTitle(r.heart, r.titleDisc) ? {} : { untitled: true as const }) })),
+      .map((r) => ({ id: r.id, label: r.label, ...(r.title ? { title: r.title } : {}), caption: r.caption, poly: r.poly, tone: r.tone, titleSize: r.titleSize, heart: r.heart, tufts: r.tufts, ...(holdsTitle(r.heart, r.titleDisc) ? {} : { untitled: true as const }) })),
     tufts: layout.tufts.map((t) => ({ id: t.id, region: t.region, label: t.label, poly: t.poly, crown: t.crown, labelSize: t.labelSize, tableRadius: t.tableRadius, ...(t.city ? { city: t.city } : {}) })),
     buildings: layout.buildings.map((b) => ({ id: b.id, region: b.region, tuft: b.tuft, label: b.label, plot: b.plot, lot: b.lot, poly: b.poly, base: b.base, block: b.block, labelSize: b.labelSize })),
   };
@@ -134,7 +136,9 @@ function blend(a: CanopyLayout, b: CanopyLayout, k: number): { frame: CanopyFram
   // No cell asks for more than three times what it has at its larger end: where room does not help (two sites
   // on top of each other), a cell that kept asking took the whole bed.
   const most = areaA.map((x, i) => 3 * Math.max(x, areaB[i]!));
-  const need = ends.map(([ra, rb]) => (ra && rb && holdsTitle(ra.heart, ra.titleDisc) && holdsTitle(rb.heart, rb.titleDisc) ? Math.max(ra.titleDisc, rb.titleDisc) * 1.1 : 0));
+  // A title that is not the same at both ends (cut short in the overview, whole in the lens) asks for room as the
+  // cell gets it: the room of the one it comes from at first, of the one it goes to at the end.
+  const need = ends.map(([ra, rb]) => (ra && rb && holdsTitle(ra.heart, ra.titleDisc) && holdsTitle(rb.heart, rb.titleDisc) ? lerp(ra.titleDisc, rb.titleDisc, t) * 1.1 : 0));
   for (let round = 0; round < 6; round++) {
     let tight = false;
     cells.forEach((c, i) => {
@@ -180,9 +184,13 @@ function blend(a: CanopyLayout, b: CanopyLayout, k: number): { frame: CanopyFram
       return;
     }
     const circle = incircle(poly);
-    const base = { id, label: rb.label, caption: rb.caption, poly, tone: rb.tone, titleSize: rb.titleSize };
-    const mid = (src: RegionLayout, subIds: (string | null)[], drawn: string[], sub: Placed, tableRadius: number[], titleDisc: number, heart: HeartLayout) =>
-      midRegions.push({ ...src, cell: cells[i]!, poly, c: circle.c, r: circle.r, titleDisc, heart, tufts: drawn, sub: { ids: subIds, sites: sub.sites, weights: sub.weights, tableRadius } });
+    const base = { id, label: rb.label, caption: rb.caption, poly, tone: rb.tone };
+    /** The title a region is drawn with: its size, and its text where that is not the whole label. */
+    const titleOf = (r: RegionLayout) => ({ titleSize: r.titleSize, ...(r.title ? { title: r.title } : {}) });
+    const mid = (src: RegionLayout, titled: RegionLayout, subIds: (string | null)[], drawn: string[], sub: Placed, tableRadius: number[], heart: HeartLayout) => {
+      const { title: _, ...rest } = src;
+      midRegions.push({ ...rest, ...titleOf(titled), cell: cells[i]!, poly, c: circle.c, r: circle.r, titleDisc: titled.titleDisc, heart, tufts: drawn, sub: { ids: subIds, sites: sub.sites, weights: sub.weights, tableRadius } });
+    };
 
     if (!ea || !eb) {
       // A region on its way in or out has one inside only, which shrinks and grows with it, heart and all.
@@ -192,8 +200,8 @@ function blend(a: CanopyLayout, b: CanopyLayout, k: number): { frame: CanopyFram
       const own = src === ea ? tuftA : tuftB;
       tufts.push(...subTufts(src.id, src.sub.ids, sub, poly, (tid) => own.get(tid), (j) => src.sub.tableRadius[j]!, p, (tid) => specOf(own.get(tid)), labelOf, buildings));
       const heart = heartOf(sub, poly, p.gapTuft);
-      regions.push({ ...base, heart, tufts: src.tufts, ...(holdsTitle(heart, src.titleDisc) ? {} : { untitled: true as const }) });
-      mid(src, src.sub.ids, src.tufts, sub, src.sub.tableRadius, src.titleDisc, heart);
+      regions.push({ ...base, ...titleOf(src), heart, tufts: src.tufts, ...(holdsTitle(heart, src.titleDisc) ? {} : { untitled: true as const }) });
+      mid(src, src, src.sub.ids, src.tufts, sub, src.sub.tableRadius, heart);
       return;
     }
 
@@ -228,14 +236,16 @@ function blend(a: CanopyLayout, b: CanopyLayout, k: number): { frame: CanopyFram
     const sub = place(null, circle.c, circle.r, subSites, subWeights);
     // A cell that changes its shape a lot on the way leaves some of these sites outside: they come back in.
     if (!same) sub.sites = sub.sites.map((v, j) => (j === 0 ? v : inside(poly, circle.c, v)));
-    const titleDisc = Math.max(ra.titleDisc, rb.titleDisc);
+    const titleDisc = lerp(ra.titleDisc, rb.titleDisc, t);
     fitSub(sub, poly, subShares, need[i] ? titleDisc : 0, p.gapTuft, same ? undefined : at.map(([ja, jb]) => (ja !== undefined && jb !== undefined ? 1 : ja !== undefined ? 1 - t : t)));
     const made = subTufts(id, subIds, sub, poly, (tid) => tuftB.get(tid) ?? tuftA.get(tid), (j) => tableRadius[j]!, p, cityAt, labelOf, buildings);
     tufts.push(...made);
     const drawn = same ? rb.tufts : made.map((x) => x.id);
     const heart = heartOf(sub, poly, p.gapTuft);
-    regions.push({ ...base, heart, tufts: drawn, ...(holdsTitle(heart, titleDisc) ? {} : { untitled: true as const }) });
-    mid(rb, subIds, drawn, sub, tableRadius, titleDisc, heart);
+    // The frame draws the title of the layout it goes to once the heart holds it, and until then the one it comes from.
+    const titled = holdsTitle(heart, rb.titleDisc) ? rb : holdsTitle(heart, ra.titleDisc) ? ra : null;
+    regions.push({ ...base, ...titleOf(titled ?? rb), heart, tufts: drawn, ...(titled ? {} : { untitled: true as const }) });
+    mid(rb, titled ?? rb, subIds, drawn, sub, tableRadius, heart);
   });
   // The tufts of the layout in between: where the frame draws them, with the leaves of the nearer end.
   const near = t < 0.5 ? tuftA : tuftB;

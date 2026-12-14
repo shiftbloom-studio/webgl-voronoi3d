@@ -202,6 +202,8 @@ export interface HeartLayout {
 export interface RegionLayout {
   id: string;
   label: string;
+  /** Set when the title is drawn shorter than the label: the start of a long name and an ellipsis. `titleSize` is that of this text. */
+  title?: string;
   caption: string | undefined;
   /** Power cell before the gap inset (corridors run along these edges). */
   cell: Polygon;

@@ -55,6 +55,17 @@ const LENS_FULL = 80;
 const LENS_OPEN = 1.45;
 const LENS_GROWTH = 1.6;
 
+/**
+ * A long title on a region that holds little is cut short in the overview: a title's room grows with the square
+ * of its length, and a region that was little more than a long name got one of the largest cells. A title of
+ * more than TITLE_WHOLE characters keeps as many as fit the room its region's share of the content gives it
+ * TITLE_ROOM times over, at least TITLE_KEEP, and ends in an ellipsis. Never fewer than three are cut. The
+ * region in the lens has its whole title.
+ */
+const TITLE_WHOLE = 12;
+const TITLE_KEEP = 9;
+const TITLE_ROOM = 2;
+
 /** Room on a quarter: a node on a building takes this much of the room a node on the quarter's ring takes, and every building this much on top. */
 const CITY_NODE = 1.7;
 const CITY_PLOT = 3;
@@ -202,13 +213,41 @@ export function layoutCanopy(input: { regions: RegionInput[]; nodes: NodeInput[]
   const count = (t: Top) => t.children.reduce((s, c) => s + (nodesOf.get(c.id)?.length ?? 0) + onBuildings(c.id), 0) + (nodesOf.get(t.input.id)?.length ?? 0);
   const share = (t: Top) => t.input.weight ?? count(t);
 
-  const titleSize = (t: Top) => {
-    const a = measure(t.input.label, "title");
-    const b = t.input.caption ? measure(t.input.caption, "caption") : { width: 0, height: 0 };
-    return { width: Math.max(a.width, b.width), height: a.height + b.height };
+  /** The room a title of this text asks for on the bed: what `solveTop` takes as the region's floor. */
+  const titleRoom = (text: string, caption: string | undefined) => {
+    const a = measure(text, "title");
+    const b = caption ? measure(caption, "caption") : { width: 0, height: 0 };
+    const size = { width: Math.max(a.width, b.width), height: a.height + b.height };
+    const disc = labelDisc(size.width, size.height, viewport, 1, p) * 1.06;
+    return { size, disc, floor: Math.PI * disc * disc * 3.4 };
   };
+  // What every region holds, counted once: regions that fold later keep what they hold.
+  const allShares = prepared.reduce((s, t) => s + share(t), 0);
+  const titles = new Map<string, string>();
+  /** The title a region is drawn with: its label, or the start of it when the label is long and the region holds little. */
+  const titleOf = (t: Top): string => {
+    const label = t.input.label;
+    const letters = [...label];
+    if (t.members || t.input.id === options.focus || letters.length <= TITLE_WHOLE) return label;
+    let text = titles.get(t.input.id);
+    if (text === undefined) {
+      const earned = allShares > 0 ? (TITLE_ROOM * bedArea * share(t)) / allShares : 0;
+      text = label;
+      if (titleRoom(label, t.input.caption).floor > earned) {
+        for (let n = letters.length - 3; n >= TITLE_KEEP; n--) {
+          text = `${letters.slice(0, n).join("").trimEnd()}…`;
+          if (titleRoom(text, t.input.caption).floor <= earned) break;
+        }
+      }
+      titles.set(t.input.id, text);
+    }
+    return text;
+  };
+  const titleSize = (t: Top) => titleRoom(titleOf(t), t.input.caption).size;
 
   const previousSites = options.previous?.sites ?? {};
+  /** Set while a set of regions is tried once more from fresh places, see the loop below. */
+  let fresh = false;
   const solveTop = (top: Top[], fit: number, focusShare: number, folding = false) => {
     const sizes = top.map(titleSize);
     const discs = sizes.map((s) => labelDisc(s.width, s.height, viewport, 1, p) * 1.06);
@@ -237,7 +276,7 @@ export function layoutCanopy(input: { regions: RegionInput[]; nodes: NodeInput[]
     const sites: Vec2[] = new Array(top.length);
     const taken: Vec2[] = [];
     for (const i of order) {
-      const prev = previousSites[top[i]!.input.id];
+      const prev = fresh ? undefined : previousSites[top[i]!.input.id];
       if (top[i]!.input.pin) sites[i] = [0, 0];
       else if (prev && Math.hypot(prev[0], prev[1]) < p.bedRadius * 0.98) sites[i] = [prev[0], prev[1]];
       else continue;
@@ -356,6 +395,14 @@ export function layoutCanopy(input: { regions: RegionInput[]; nodes: NodeInput[]
         }
       }
       break;
+    }
+    if (!built && !lensTop && top.length > 1 && top.some((t) => previousSites[t.input.id])) {
+      // An overview that does not fit from the places the regions had (those a lens left them in) is tried from
+      // fresh places before anything folds: laid out cold, the same regions may all have their room.
+      fresh = true;
+      solved.clear();
+      built = attempt(-1);
+      fresh = false;
     }
     if (!built && plain && top.length <= 2) {
       // Nothing is left to fold but the region itself: the grove is drawn as it was first found.
@@ -525,6 +572,7 @@ export function layoutCanopy(input: { regions: RegionInput[]; nodes: NodeInput[]
       regions.push({
         id: r.id,
         label: r.label,
+        ...(titleOf(t) !== r.label ? { title: titleOf(t) } : {}),
         caption: r.caption,
         cell,
         poly,
