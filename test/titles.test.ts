@@ -71,27 +71,42 @@ describe("a crowded grove on a wide desktop", () => {
 });
 
 describe("what a title is cut by", () => {
-  it("a long title on a region that holds much stays whole", () => {
-    const data = memory([
-      ["a-long-name-that-holds-much", 400],
-      ["garden", 60],
-      ["a-long-name-that-holds-none", 1],
-    ]);
+  it("a grove with room keeps every title whole, in the overview and in the lens", () => {
+    // Two or three regions on a wide desktop: nothing folds with whole titles, so nothing is cut (as in 0.2.0).
+    const groves: [string, number][][] = [
+      [
+        ["a-very-long-region-name", 2],
+        ["big", 300],
+      ],
+      [
+        ["a-long-name-that-holds-much", 400],
+        ["garden", 60],
+        ["a-long-name-that-holds-none", 1],
+      ],
+    ];
+    for (const scopes of groves) {
+      const data = memory(scopes);
+      const overview = layoutCanopy(data, DESKTOP, measure);
+      expect(overview.regions.map((r) => r.id).sort()).toEqual(scopes.map(([name]) => name).sort());
+      expect(overview.regions.filter((r) => r.title).map((r) => r.id)).toEqual([]);
+      for (const r of overview.regions) expect(r.titleSize.width).toBe(Math.max(measure(r.label, "title").width, measure(r.caption!, "caption").width));
+      for (const [focus] of scopes) {
+        const lens = layoutCanopy(data, DESKTOP, measure, { focus, previous: overview });
+        expect(lens.regions.filter((r) => r.title).map((r) => r.id), `lens on ${focus}`).toEqual([]);
+      }
+    }
+  });
+
+  it("in a crowded grove a long title on a region that holds much stays whole", () => {
+    const data = memory([...SCOPES, ["a-long-name-that-holds-much", 400]]);
     const overview = layoutCanopy(data, DESKTOP, measure);
-    expect(overview.regions.map((r) => [r.label, r.title])).toEqual([
-      ["a-long-name-that-holds-much", undefined],
-      ["a-long-name-that-holds-none", "a-long-na…"],
-      ["garden", undefined],
-    ]);
+    expect(overview.regions.find((r) => r.id === "a-long-name-that-holds-much")!.title).toBeUndefined();
+    expect(overview.regions.some((r) => r.title)).toBe(true);
   });
 
   it("the smaller the screen, the more is cut, and never fewer than three letters", () => {
-    // Thirty notes of 430: on the wide desktop the title has room for all but a few letters, on a laptop for less.
-    const data = memory([
-      ["harbour-and-moorings", 30],
-      ["garden", 200],
-      ["kitchen", 200],
-    ]);
+    // Thirty notes in the crowded grove: on the wide desktop the title has room for more letters than on a laptop.
+    const data = memory([...SCOPES, ["harbour-and-moorings", 30]]);
     const wide = layoutCanopy(data, DESKTOP, measure).regions.find((r) => r.id === "harbour-and-moorings")!;
     const small = layoutCanopy(data, LAPTOP, measure).regions.find((r) => r.id === "harbour-and-moorings")!;
     const letters = (r: typeof wide) => [...(r.title ?? r.label)].length;
