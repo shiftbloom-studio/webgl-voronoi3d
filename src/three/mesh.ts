@@ -313,36 +313,50 @@ export function placeTrunks(trunks: GroundBuffers["trunks"], frame: CanopyFrame,
   placeSticks(trunks, sticksOf(frame, p));
 }
 
+/** Scratch values for the trunk paths, which run on every frame of a morph and while the veil settles. */
+const scratch = { m: new THREE.Matrix4(), q: new THREE.Quaternion(), y: new THREE.Vector3(0, 1, 0), dir: new THREE.Vector3(), mid: new THREE.Vector3(), size: new THREE.Vector3(), away: new THREE.Color(), quiet: new THREE.Color(), quietOf: "" };
+
 /**
  * In the lens the trunks and branches of the other regions step back: `amount` (0..1) of the way to `quiet`.
  * With no region, or an amount of 0, every stick has the trunk colour.
  */
 export function tintTrunks(trunks: GroundBuffers["trunks"], region: string | null, amount: number, quiet: string): void {
   const base = trunks.userData.color as THREE.Color;
-  const away = base.clone().lerp(new THREE.Color(quiet), region ? Math.min(1, Math.max(0, amount)) : 0);
+  if (scratch.quietOf !== quiet) {
+    scratch.quiet.set(quiet);
+    scratch.quietOf = quiet;
+  }
+  const away = scratch.away.copy(base).lerp(scratch.quiet, region ? Math.min(1, Math.max(0, amount)) : 0);
   const regions = (trunks.userData.regions ?? []) as string[];
   for (let i = 0; i < trunks.count; i++) trunks.setColorAt(i, region && regions[i] !== region ? away : base);
   if (trunks.instanceColor) trunks.instanceColor.needsUpdate = true;
+  // placeSticks gives every stick the trunk colour again only after a tint.
+  trunks.userData.tinted = Boolean(region) && amount > 0;
+  trunks.userData.colored = trunks.count;
 }
 
 function placeSticks(trunks: GroundBuffers["trunks"], sticks: Stick[]) {
-  const m = new THREE.Matrix4();
-  const q = new THREE.Quaternion();
-  const yAxis = new THREE.Vector3(0, 1, 0);
+  const { m, q, y, dir, mid, size } = scratch;
   const n = Math.min(sticks.length, trunks.instanceMatrix.count);
+  const regions = (trunks.userData.regions ??= []) as string[];
+  regions.length = n;
+  // Colours are written where they are not the trunk colour yet: all of them after a tint, else only new instances.
+  const from = trunks.userData.tinted ? 0 : ((trunks.userData.colored as number | undefined) ?? 0);
   for (let i = 0; i < n; i++) {
     const [a, b, r] = sticks[i]!;
-    const dir = b.clone().sub(a);
+    dir.subVectors(b, a);
     const len = dir.length();
-    q.setFromUnitVectors(yAxis, dir.normalize());
-    m.compose(a.clone().add(b).multiplyScalar(0.5), q, new THREE.Vector3(r, len, r));
+    q.setFromUnitVectors(y, dir.normalize());
+    m.compose(mid.addVectors(a, b).multiplyScalar(0.5), q, size.set(r, len, r));
     trunks.setMatrixAt(i, m);
-    trunks.setColorAt(i, trunks.userData.color as THREE.Color);
+    if (i >= from) trunks.setColorAt(i, trunks.userData.color as THREE.Color);
+    regions[i] = sticks[i]![3];
   }
   trunks.count = n;
-  trunks.userData.regions = sticks.slice(0, n).map((x) => x[3]);
+  trunks.userData.tinted = false;
+  trunks.userData.colored = Math.max(from, n);
   trunks.instanceMatrix.needsUpdate = true;
-  if (trunks.instanceColor) trunks.instanceColor.needsUpdate = true;
+  if (trunks.instanceColor && from < n) trunks.instanceColor.needsUpdate = true;
 }
 
 export function disposeObject(o: THREE.Object3D): void {
