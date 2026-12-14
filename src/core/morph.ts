@@ -7,7 +7,7 @@
 import type { Block, BuildingForm } from "./block.js";
 import { blockOn } from "./city.js";
 import { crown, type Crown } from "./crown.js";
-import { type Polygon, type Vec2, incircle, insetPoly, polyArea, powerCells, reach } from "./geometry.js";
+import { type Polygon, type Vec2, clipHalf, incircle, insetPoly, polyArea, powerCells, reach } from "./geometry.js";
 import type { BuildingLayout, CanopyLayout, CityLayout, HeartLayout, RegionLayout, TuftLayout } from "./types.js";
 
 export interface FrameRegion {
@@ -84,8 +84,8 @@ const sameTufts = (a: RegionLayout, b: RegionLayout) => a.sub.ids.length === b.s
 /**
  * Cells and crowns for morph position k in [0, 1]. A region that only one of the two layouts draws (it folds
  * into the group region, or comes back out of it) shrinks to nothing where it is, or grows from nothing there,
- * while the others take or give the room. A single region whose topics changed moves with the rest and jumps
- * inside at k = 0.5.
+ * while the others take or give the room. Inside a region it is the same: a topic that only one of the two has
+ * (a region that joins the group region, or leaves it) shrinks away or grows there among the others.
  */
 export function interpolateLayout(a: CanopyLayout, b: CanopyLayout, k: number): CanopyFrame {
   return blend(a, b, k).frame;
@@ -126,8 +126,8 @@ function blend(a: CanopyLayout, b: CanopyLayout, k: number): { frame: CanopyFram
   // Lerped weights belong to neither arrangement of the sites, and uncapped steps from them can hand one cell
   // the whole bed for a frame. Capped as in the layout itself, every region keeps its cell. A region on its way
   // in or out holds back only what is less there than itself: it ends as nothing, next to whatever takes its place.
-  const solid = ends.map(([ra, rb]) => (ra && rb ? 1 : ra ? 1 - t : t));
-  let cells = fitWeights(b.bed, sites, weights, T, 8, solid);
+  const there = ends.map(([ra, rb]) => (ra && rb ? 1 : ra ? 1 - t : t));
+  let cells = fitWeights(b.bed, sites, weights, T, 8, true, there);
   // The right area can still be the wrong shape: a cell whose site passes close to another's thins out. Such a
   // cell gets more area until its heart has room for the title again, as the layout itself does (a few rounds).
   // A region on its way in or out is not held to its title: it gives it up when the heart gets too small for it.
@@ -147,7 +147,7 @@ function blend(a: CanopyLayout, b: CanopyLayout, k: number): { frame: CanopyFram
       tight = true;
     });
     if (!tight) break;
-    cells = fitWeights(b.bed, sites, weights, T, 8, solid);
+    cells = fitWeights(b.bed, sites, weights, T, 8, true, there);
   }
 
   const regions: FrameRegion[] = [];
@@ -157,6 +157,8 @@ function blend(a: CanopyLayout, b: CanopyLayout, k: number): { frame: CanopyFram
   const buildingB = new Map(b.buildings.map((x) => [x.id, x]));
   /** The city of a quarter at this frame: both ends blended when they carry the same buildings, else the nearer end's. */
   const cityAt = (id: string): CitySpec | null => {
+    // A quarter that only one end has keeps the city it has there.
+    if (!tuftA.has(id) || !tuftB.has(id)) return specOf(tuftA.get(id) ?? tuftB.get(id));
     const ca = specOf(tuftA.get(id));
     const cb = specOf(tuftB.get(id));
     if (ca && cb && ca.ids.length === cb.ids.length && ca.ids.every((x, i) => x === cb.ids[i])) return mixCity(ca, cb, t);
@@ -179,44 +181,61 @@ function blend(a: CanopyLayout, b: CanopyLayout, k: number): { frame: CanopyFram
     }
     const circle = incircle(poly);
     const base = { id, label: rb.label, caption: rb.caption, poly, tone: rb.tone, titleSize: rb.titleSize };
-    const mid = (src: RegionLayout, sub: Placed, tableRadius: number[], titleDisc: number, heart: HeartLayout) =>
-      midRegions.push({ ...src, cell: cells[i]!, poly, c: circle.c, r: circle.r, titleDisc, heart, sub: { ids: src.sub.ids, sites: sub.sites, weights: sub.weights, tableRadius } });
+    const mid = (src: RegionLayout, subIds: (string | null)[], drawn: string[], sub: Placed, tableRadius: number[], titleDisc: number, heart: HeartLayout) =>
+      midRegions.push({ ...src, cell: cells[i]!, poly, c: circle.c, r: circle.r, titleDisc, heart, tufts: drawn, sub: { ids: subIds, sites: sub.sites, weights: sub.weights, tableRadius } });
 
-    if (!ea || !eb || !sameTufts(ra, rb)) {
-      // The topics changed: the region moves with the frame, its inside jumps halfway. A region on its way in or
-      // out has one inside only, which shrinks and grows with it, heart and all.
-      const src = !eb || (ea && t < 0.5) ? ra : rb;
-      const passing = !ea || !eb;
+    if (!ea || !eb) {
+      // A region on its way in or out has one inside only, which shrinks and grows with it, heart and all.
+      const src = ra;
       const sub = place(src, circle.c, circle.r, src.sub.sites, src.sub.weights);
-      fitSub(sub, poly, shares(src), passing || !need[i] ? 0 : src.titleDisc, p.gapTuft);
+      fitSub(sub, poly, shares(src), 0, p.gapTuft);
       const own = src === ea ? tuftA : tuftB;
-      tufts.push(...subTufts(src, sub, poly, own, (j) => src.sub.tableRadius[j]!, p, (tid) => specOf(own.get(tid)), labelOf, buildings));
+      tufts.push(...subTufts(src.id, src.sub.ids, sub, poly, (tid) => own.get(tid), (j) => src.sub.tableRadius[j]!, p, (tid) => specOf(own.get(tid)), labelOf, buildings));
       const heart = heartOf(sub, poly, p.gapTuft);
       regions.push({ ...base, heart, tufts: src.tufts, ...(holdsTitle(heart, src.titleDisc) ? {} : { untitled: true as const }) });
-      mid(src, sub, src.sub.tableRadius, src.titleDisc, heart);
+      mid(src, src.sub.ids, src.tufts, sub, src.sub.tableRadius, src.titleDisc, heart);
       return;
     }
 
-    // The sub-diagram is carried in the region's own frame (centre and radius of its incircle), so it scales and moves with the cell.
+    // The sub-diagram is carried in the region's own frame (centre and radius of its incircle), so it scales and
+    // moves with the cell. It holds every topic either end has: one that only one end has (a region that joins
+    // the group, or leaves it) shrinks to nothing where it is, or grows from nothing there, like a region on the bed.
     const na = normalise(ra);
     const nb = normalise(rb);
-    const subSites = na.sites.map((s, j): Vec2 => [lerp(s[0], nb.sites[j]![0], t), lerp(s[1], nb.sites[j]![1], t)]);
-    const subWeights = na.weights.map((w, j) => lerpWeight(w, nb.weights[j]!, t));
-    const sub = place(null, circle.c, circle.r, subSites, subWeights);
     const sa = shares(ra);
     const sb = shares(rb);
-    fitSub(
-      sub,
-      poly,
-      sa.map((x, j) => lerp(x, sb[j]!, t)),
-      need[i] ? Math.max(ra.titleDisc, rb.titleDisc) : 0,
-      p.gapTuft,
-    );
-    const tableRadius = rb.sub.tableRadius.map((x, j) => lerp(ra.sub.tableRadius[j]!, x, t));
-    tufts.push(...subTufts(rb, sub, poly, tuftB, (j) => tableRadius[j]!, p, cityAt, labelOf, buildings));
+    const same = sameTufts(ra, rb);
+    const inA = new Map(ra.sub.ids.map((x, j) => [x, j]));
+    const inB = new Map(rb.sub.ids.map((x, j) => [x, j]));
+    const subIds = same ? rb.sub.ids : [...rb.sub.ids, ...ra.sub.ids.filter((x) => !inB.has(x))];
+    const at = subIds.map((x): [number | undefined, number | undefined] => [inA.get(x), inB.get(x)]);
+    const subSites = at.map(([ja, jb]): Vec2 => {
+      const from = na.sites[ja ?? -1] ?? nb.sites[jb!]!;
+      const to = nb.sites[jb ?? -1] ?? from;
+      if (same || ja === 0) return [lerp(from[0], to[0], t), lerp(from[1], to[1], t)];
+      // Topics that are laid out anew (the members of a group that has grown) can end up on the other side of
+      // the heart. They go around it, not through it: on a straight way a site crossed the heart's own.
+      const turn = Math.atan2(from[0] * to[1] - from[1] * to[0], from[0] * to[0] + from[1] * to[1]) * t;
+      const far = lerp(Math.hypot(from[0], from[1]), Math.hypot(to[0], to[1]), t) / Math.max(Math.hypot(from[0], from[1]), 1e-9);
+      return [(from[0] * Math.cos(turn) - from[1] * Math.sin(turn)) * far, (from[0] * Math.sin(turn) + from[1] * Math.cos(turn)) * far];
+    });
+    const subWeights = at.map(([ja, jb]) => lerpWeight(ja === undefined ? 0 : na.weights[ja]!, jb === undefined ? 0 : nb.weights[jb]!, t));
+    const subShares = at.map(([ja, jb]) => lerp(ja === undefined ? 0 : sa[ja]!, jb === undefined ? 0 : sb[jb]!, t));
+    const tableRadius = at.map(([ja, jb]) => {
+      const from = ra.sub.tableRadius[ja ?? -1] ?? rb.sub.tableRadius[jb!]!;
+      return lerp(from, rb.sub.tableRadius[jb ?? -1] ?? from, t);
+    });
+    const sub = place(null, circle.c, circle.r, subSites, subWeights);
+    // A cell that changes its shape a lot on the way leaves some of these sites outside: they come back in.
+    if (!same) sub.sites = sub.sites.map((v, j) => (j === 0 ? v : inside(poly, circle.c, v)));
+    const titleDisc = Math.max(ra.titleDisc, rb.titleDisc);
+    fitSub(sub, poly, subShares, need[i] ? titleDisc : 0, p.gapTuft, same ? undefined : at.map(([ja, jb]) => (ja !== undefined && jb !== undefined ? 1 : ja !== undefined ? 1 - t : t)));
+    const made = subTufts(id, subIds, sub, poly, (tid) => tuftB.get(tid) ?? tuftA.get(tid), (j) => tableRadius[j]!, p, cityAt, labelOf, buildings);
+    tufts.push(...made);
+    const drawn = same ? rb.tufts : made.map((x) => x.id);
     const heart = heartOf(sub, poly, p.gapTuft);
-    regions.push({ ...base, heart, tufts: rb.tufts, ...(holdsTitle(heart, Math.max(ra.titleDisc, rb.titleDisc)) ? {} : { untitled: true as const }) });
-    mid(rb, sub, tableRadius, Math.max(ra.titleDisc, rb.titleDisc), heart);
+    regions.push({ ...base, heart, tufts: drawn, ...(holdsTitle(heart, titleDisc) ? {} : { untitled: true as const }) });
+    mid(rb, subIds, drawn, sub, tableRadius, titleDisc, heart);
   });
   // The tufts of the layout in between: where the frame draws them, with the leaves of the nearer end.
   const near = t < 0.5 ? tuftA : tuftB;
@@ -275,6 +294,14 @@ function passApart(sites: Vec2[], from: Vec2[], to: Vec2[], ends: [RegionLayout 
       sites[j] = within([sites[j]![0] - n[0] * aside * sj, sites[j]![1] - n[1] * aside * sj], bedRadius);
     }
   }
+}
+
+/** A site of a sub-diagram stays in its region: no further from the centre than nine tenths of the way to the rim. */
+function inside(poly: Polygon, c: Vec2, v: Vec2): Vec2 {
+  const d = Math.hypot(v[0] - c[0], v[1] - c[1]);
+  if (d < 1e-9) return v;
+  const far = reach(poly, c, (v[0] - c[0]) / d, (v[1] - c[1]) / d) * 0.9;
+  return Number.isFinite(far) && d > far ? [c[0] + ((v[0] - c[0]) * far) / d, c[1] + ((v[1] - c[1]) * far) / d] : v;
 }
 
 /** A site stays on the bed. */
@@ -400,10 +427,10 @@ function shares(r: RegionLayout): number[] {
  * Pulls the sub-diagram to the interpolated area shares, then grows the heart until it holds its title
  * disc again, so a title fits its heart on every frame, not just at both ends.
  */
-function fitSub(sub: Placed & { cells?: Polygon[] }, poly: Polygon, share: number[], titleDisc: number, gap: number) {
+function fitSub(sub: Placed & { cells?: Polygon[] }, poly: Polygon, share: number[], titleDisc: number, gap: number, there?: number[]) {
   const area = Math.abs(polyArea(poly));
   const T = share.map((x) => Math.max(x, 1e-4) * area);
-  sub.cells = fitWeights(poly, sub.sites, sub.weights, T);
+  sub.cells = fitWeights(poly, sub.sites, sub.weights, T, 8, false, there);
   for (let round = 0; round < 40; round++) {
     const hp = insetPoly(sub.cells[0]!, gap / 2);
     const have = hp.length >= 3 ? incircle(hp).r : 0;
@@ -416,7 +443,7 @@ function fitSub(sub: Placed & { cells?: Polygon[] }, poly: Polygon, share: numbe
     const grow = Math.min(T[0]! * Math.min(0.5, Math.max(0.08, short)), rest * 0.25);
     T[0]! += grow;
     for (let j = 1; j < T.length; j++) T[j]! -= (grow * T[j]!) / rest;
-    sub.cells = fitWeights(poly, sub.sites, sub.weights, T);
+    sub.cells = fitWeights(poly, sub.sites, sub.weights, T, 8, false, there);
   }
 }
 
@@ -447,10 +474,11 @@ function heartOf(sub: Placed & { cells?: Polygon[] }, poly: Polygon, gap: number
 }
 
 function subTufts(
-  r: RegionLayout,
+  region: string,
+  ids: (string | null)[],
   sub: Placed & { cells?: Polygon[] },
   poly: Polygon,
-  tuftsById: Map<string, CanopyLayout["tufts"][number]>,
+  tuftOf: (id: string) => TuftLayout | undefined,
   tableRadius: (j: number) => number,
   p: CanopyLayout["params"],
   cityAt: (tuft: string) => CitySpec | null,
@@ -461,7 +489,7 @@ function subTufts(
   sub.cells = cells;
   const out: FrameTuft[] = [];
   for (let s = 1; s < cells.length; s++) {
-    const src = tuftsById.get(r.sub.ids[s] ?? "");
+    const src = tuftOf(ids[s] ?? "");
     // A topic whose cell was empty in the layout has no tuft.
     if (!src) continue;
     const tp = insetPoly(cells[s]!, p.gapTuft / 2);
@@ -470,13 +498,13 @@ function subTufts(
     const tr = tableRadius(s);
     const spec = cityAt(src.id);
     if (!spec) {
-      out.push({ id: src.id, region: r.id, label: src.label, poly: tp, crown: crown(tp, p.slope, tr, p), labelSize: src.labelSize, tableRadius: tr });
+      out.push({ id: src.id, region, label: src.label, poly: tp, crown: crown(tp, p.slope, tr, p), labelSize: src.labelSize, tableRadius: tr });
       continue;
     }
     // A quarter with buildings keeps its wide table, and the city is rebuilt on it.
     const cr = crown(tp, p.slope, tr, { minRing: spec.minRing, maxRing: p.maxRing, tableShare: spec.tableShare });
-    const city = cityOn({ id: src.id, region: r.id }, cr, spec, p, building, buildings);
-    out.push({ id: src.id, region: r.id, label: src.label, poly: tp, crown: cr, labelSize: src.labelSize, tableRadius: tr, ...(city ? { city } : {}) });
+    const city = cityOn({ id: src.id, region }, cr, spec, p, building, buildings);
+    out.push({ id: src.id, region, label: src.label, poly: tp, crown: cr, labelSize: src.labelSize, tableRadius: tr, ...(city ? { city } : {}) });
   }
   return out;
 }
@@ -484,15 +512,19 @@ function subTufts(
 /**
  * Weight-only treemap steps with fixed sites: cells move toward their target areas. Changes `W` in place.
  * Usually a few steps; a cell still far off (squeezed out by its neighbours mid-morph) gets up to three times as many.
+ * A cell that `there` says is on its way in or out is brought to nothing at its end.
  */
-function fitWeights(B: Polygon, S: Vec2[], W: number[], T: number[], iterations = 8, capped: boolean | number[] = false): Polygon[] {
+function fitWeights(B: Polygon, S: Vec2[], W: number[], T: number[], iterations = 8, capped = false, there?: number[]): Polygon[] {
   const R = W.map((w) => Math.sqrt(Math.max(w, 0)));
-  // A radius no larger than the distance to the nearest other site keeps the site inside its own cell. With a
-  // list (how much of each cell is there, 0..1), a site is limited in full by those that are there as much as
-  // itself, and less and less by one that is less there: one that is all but gone limits nothing.
-  const there = Array.isArray(capped) ? capped : null;
-  const slack = (i: number, j: number) => (!there || there[j]! >= there[i]! ? 1 : there[i]! / there[j]!);
-  const cap = S.map((s, i) => (capped ? S.reduce((m, o, j) => (j === i || (there && there[j]! <= 0) ? m : Math.min(m, Math.hypot(s[0] - o[0], s[1] - o[1]) * slack(i, j))), Infinity) : Infinity));
+  // Capped: a radius no larger than the distance to the nearest other site keeps the site inside its own cell.
+  // With `there` (how much of each cell is there, 0..1), a cell that stays is limited by those that stay. One on
+  // its way in or out is limited in full by those that are there as much as itself, and less and less by one
+  // that is less there: one that is all but gone limits nothing.
+  const slack = (i: number, j: number) => (!there || there[j]! >= there[i]! ? 1 : there[i]! >= 1 ? Infinity : there[i]! / there[j]!);
+  // Not capped, a radius still ends at the width of the polygon: a cell that cannot get its area where its site
+  // is (a site the polygon has moved away from) asked for more without end, and the others with it.
+  const width = 2 * Math.sqrt(Math.abs(polyArea(B)) / Math.PI);
+  const cap = S.map((s, i) => (capped ? S.reduce((m, o, j) => (j === i || slack(i, j) === Infinity || (there && there[j]! <= 0) ? m : Math.min(m, Math.hypot(s[0] - o[0], s[1] - o[1]) * slack(i, j))), Infinity) : width));
   if (capped) {
     for (let i = 0; i < S.length; i++) {
       R[i] = Math.max(1e-6, Math.min(R[i]!, cap[i]!));
@@ -500,24 +532,31 @@ function fitWeights(B: Polygon, S: Vec2[], W: number[], T: number[], iterations 
     }
   }
   // A cell on its way in or out ends as nothing between sites that stay. A radius that only shrinks never gets
-  // it there: next to small weights a cell keeps ground at weight zero. Its weight is moved by what the border
-  // has to travel instead (a border between two sites moves by dW / 2d), and may go below zero.
-  const passing = Array.isArray(capped) ? capped.map((x) => x < 1) : null;
+  // it there: next to small weights a cell keeps ground at weight zero. Its weight is searched instead, and may
+  // go below zero: the one at which the cell has its area while the others stay as they are.
+  const passing = there ? there.map((x) => x < 1) : null;
   const bed = passing ? Math.abs(polyArea(B)) : 0;
-  const near = passing ? S.map((s, i) => S.reduce((m, o, j) => (j === i ? m : Math.min(m, Math.hypot(s[0] - o[0], s[1] - o[1]))), Infinity)) : [];
+  const near = passing && !capped ? S.map((s, i) => Math.max(1e-3, S.reduce((m, o, j) => (j === i ? m : Math.min(m, Math.hypot(s[0] - o[0], s[1] - o[1]))), Infinity))) : [];
   let cells = powerCells(B, S, W);
   for (let it = 0; it < iterations * 3; it++) {
     let worst = 0;
     for (let i = 0; i < S.length; i++) {
       const area = cells[i]!.length ? Math.abs(polyArea(cells[i]!)) : 0;
-      if (passing?.[i] && Number.isFinite(near[i]!)) {
+      if (passing?.[i] && S.length > 1) {
         // Measured against a small share of the bed: a cell that is meant to be nothing is never 1 % off.
         worst = Math.max(worst, Math.abs(area - T[i]!) / Math.max(T[i]!, bed * 0.004));
-        const step = 1.6 * Math.max(near[i]!, 1e-3) * (Math.sqrt(T[i]! / Math.PI) - Math.sqrt(area / Math.PI));
-        W[i] = Math.min(W[i]! + step, cap[i]! * cap[i]!);
+        W[i] = Math.min(weightFor(B, S, W, i, T[i]!), cap[i]! * cap[i]!);
         continue;
       }
       worst = Math.max(worst, Math.abs(area - T[i]!) / T[i]!);
+      if (passing && !capped) {
+        // Among cells that come and go, the ones that stay are not capped (a new neighbour can stand close), and
+        // a radius that is scaled up and down does not settle there. The weight moves by the area that is missing
+        // over the length of the border instead (a border between two sites moves by dW / 2d).
+        const rim = cells[i]!.reduce((sum, q, k, c) => sum + Math.hypot(q[0] - c[(k + 1) % c.length]![0], q[1] - c[(k + 1) % c.length]![1]), 0);
+        W[i] = area > 0 && rim > 0 ? W[i]! + (1.6 * near[i]! * (T[i]! - area)) / rim : weightFor(B, S, W, i, T[i]!);
+        continue;
+      }
       const f = Math.min(1.2, Math.max(0.83, Math.sqrt(T[i]! / Math.max(area, T[i]! * 0.02))));
       R[i] = Math.max(1e-6, Math.min(R[i]! * f, cap[i]!));
       W[i] = R[i]! * R[i]!;
@@ -526,4 +565,35 @@ function fitWeights(B: Polygon, S: Vec2[], W: number[], T: number[], iterations 
     cells = powerCells(B, S, W);
   }
   return cells;
+}
+
+/** The cell of site i at weight w, the others as they are. */
+function cellAt(B: Polygon, S: Vec2[], W: number[], i: number, w: number): Polygon {
+  let P: Polygon = [...B];
+  const s = S[i]!;
+  const ss = s[0] * s[0] + s[1] * s[1];
+  for (let j = 0; j < S.length && P.length; j++) {
+    if (j === i) continue;
+    const o = S[j]!;
+    P = clipHalf(P, 2 * (o[0] - s[0]), 2 * (o[1] - s[1]), o[0] * o[0] + o[1] * o[1] - ss + w - W[j]!);
+  }
+  return P;
+}
+
+/** The weight at which the cell of site i has the area `target` while the others keep theirs. A cell grows with its weight, so the weight is found by halving. */
+function weightFor(B: Polygon, S: Vec2[], W: number[], i: number, target: number): number {
+  const area = (w: number) => {
+    const c = cellAt(B, S, W, i, w);
+    return c.length >= 3 ? Math.abs(polyArea(c)) : 0;
+  };
+  let lo = W[i]!;
+  let hi = W[i]!;
+  for (let step = 16, k = 0; k < 40 && area(hi) < target; k++, step *= 2) hi += step;
+  for (let step = 16, k = 0; k < 40 && area(lo) > target; k++, step *= 2) lo -= step;
+  for (let k = 0; k < 24 && hi - lo > 1e-6; k++) {
+    const mid = (lo + hi) / 2;
+    if (area(mid) < target) lo = mid;
+    else hi = mid;
+  }
+  return (lo + hi) / 2;
 }
