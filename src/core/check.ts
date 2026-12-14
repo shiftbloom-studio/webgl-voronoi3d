@@ -171,6 +171,8 @@ function blockChecks(buildings: readonly BlockLike[], basis: Basis, view: CheckV
 interface RegionLike extends CellLike {
   heart: HeartLayout;
   titleSize: { width: number; height: number };
+  /** Only on a frame: the title is not drawn there. */
+  untitled?: true;
 }
 
 function cellChecks(tufts: readonly CellLike[], regions: readonly CellLike[], out: Violation[]) {
@@ -183,7 +185,8 @@ function cellChecks(tufts: readonly CellLike[], regions: readonly CellLike[], ou
 
 /**
  * The guarantees that hold on every frame of a morph: cells are disjoint, crowns stay over their cell,
- * buildings stay on their plot, titles sit inside their heart and apart. Leaves are not part of a frame.
+ * buildings stay on their plot, titles sit inside their heart and apart (a region whose heart is too small for
+ * its title on a frame is marked `untitled` there and draws none). Leaves are not part of a frame.
  */
 export function checkFrame(frame: CanopyFrame, layout: { params: Params; viewport: Viewport }, views: CheckView[] = defaultViews(layout.params.maxTilt)): Violation[] {
   const out: Violation[] = [];
@@ -281,6 +284,7 @@ function titleChecks(regions: readonly RegionLike[], basis: Basis, zoom: number,
   // Titles: inside their heart at the scale the renderer uses, apart from each other.
   const rects: { id: string; r: [number, number, number, number] }[] = [];
   for (const r of regions) {
+    if (r.untitled) continue;
     const h = r.heart;
     if (h.poly.length < 3) {
       out.push({ kind: "labelEscapes", id: r.id, view });

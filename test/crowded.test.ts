@@ -6,50 +6,8 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { type CanopyLayout, type NodeInput, type RegionInput, type Viewport, checkFrame, checkGuarantees, interpolateLayout, layoutCanopy, polyArea } from "../src/index.js";
+import { DESKTOP, LAPTOP, SCOPES, memory } from "./fixtures/crowded.js";
 import { grove, measure } from "./fixtures/grove.js";
-
-/** Name and number of notes: six regions that hold the memory, and sixteen that are little more than a name. */
-const SCOPES: [string, number][] = [
-  ["profile", 145],
-  ["shiftbloom", 209],
-  ["cobalt", 159],
-  ["rhizome", 139],
-  ["harbor", 100],
-  ["stem", 98],
-  ["trelliswork", 10],
-  ["va-dispatcher", 7],
-  ["drop", 6],
-  ["convert", 5],
-  ["int-websiteapplication", 5],
-  ["leaf", 4],
-  ["int-website-application", 4],
-  ["petal", 3],
-  ["grow", 3],
-  ["cobalt-desktop-theme", 1],
-  ["int-geoengine", 1],
-  ["trelliswork-it", 1],
-  ["local-dev-environment", 0],
-  ["int-recruiting-notes", 0],
-  ["e2e-probe", 2],
-  ["upstart", 3],
-];
-
-function memory(scopes: [string, number][]): { regions: RegionInput[]; nodes: NodeInput[] } {
-  const regions: RegionInput[] = [];
-  const nodes: NodeInput[] = [];
-  for (const [name, count] of scopes) {
-    regions.push({ id: name, parent: null, label: name, caption: `${count} ${count === 1 ? "note" : "notes"}`, pin: name === "profile" });
-    const topics = count >= 40 ? 5 : count >= 12 ? 2 : 0;
-    for (let t = 0; t < topics; t++) regions.push({ id: `${name}/${t}`, parent: name, label: `topic ${t + 1}` });
-    // Every region holds at least one node, also the ones without a note.
-    const total = Math.max(1, count) + Math.ceil(count / 6);
-    for (let i = 0; i < total; i++) nodes.push({ id: `${name}#${i}`, region: topics && i % 3 ? `${name}/${i % topics}` : name, label: `${name} note ${i}`, rank: 0.5 });
-  }
-  return { regions, nodes };
-}
-
-/** A wide desktop window with a side panel and a header. */
-const DESKTOP: Viewport = { width: 2228, height: 1180, inset: { top: 92, right: 16, bottom: 16, left: 312 } };
 
 /**
  * A region that opens takes at least this many times the area it has in the overview: 1.4 times the area is
@@ -148,10 +106,14 @@ describe("lens in a crowded grove", () => {
   });
 
   it("the group region opens too, and names every region folded into it", () => {
-    const lens = layoutCanopy(data, DESKTOP, measure, { focus: "cobalt", previous: overview });
+    // On a laptop the overview has a group of its own. (On the wide desktop every region is drawn, and a group
+    // that only a lens makes is not there to be opened.)
+    const start = layoutCanopy(data, LAPTOP, measure);
+    expect(start.regions.find((r) => r.members)?.members?.length).toBeGreaterThan(4);
+    const lens = layoutCanopy(data, LAPTOP, measure, { focus: "cobalt", previous: start });
     const group = lens.regions.find((r) => r.members)!;
     expect(group).toBeDefined();
-    const onGroup = layoutCanopy(data, DESKTOP, measure, { focus: group.id, previous: lens });
+    const onGroup = layoutCanopy(data, LAPTOP, measure, { focus: group.id, previous: lens });
     const opened = onGroup.regions.find((r) => r.id === group.id)!;
     expect(opened).toBeDefined();
     expect(shareOf(onGroup, group.id)).toBeGreaterThan(shareOf(lens, group.id));
@@ -371,6 +333,8 @@ describe("lens in a crowded grove with buildings", () => {
       ["a-very-long-name-for-a-shed", 2],
       ["greenhouse-and-cold-frames", 3],
     ]);
+    // Their captions are as long as their names: a title that is cut short in the overview still asks for this room.
+    built.regions = built.regions.map((r) => (r.id.length > 20 ? { ...r, caption: "what is kept in here, and where" } : r));
     const sheds: RegionInput[] = ["garden", "kitchen"].flatMap((name) => ["beds", "tools"].map((b) => ({ id: `${name}/0/${b}`, parent: `${name}/0`, label: b })));
     let k = 0;
     const city = { regions: [...built.regions, ...sheds], nodes: built.nodes.map((n) => (n.region.endsWith("/0") && k++ % 2 ? { ...n, region: `${n.region}/${k % 4 < 2 ? "beds" : "tools"}` } : n)) };

@@ -56,6 +56,10 @@ What it guarantees, at every camera view the renderer allows (orthographic, tilt
 
 `interpolateLayout(a, b, k)` gives the cells and crowns of one morph frame between two layouts (for example into and out of the lens); the same guarantees hold on every frame (`checkFrame`). `checkGuarantees` and `checkFrame` ship in the package so you can assert them in your own tests.
 
+In a crowded grove, one whose overview with whole titles would fold regions into the group, a long title (more than 12 characters) on a region that holds little is cut short, so the region is sized by what it holds and not by the length of its name. The layout then gives the short text in `RegionLayout.title` (for example `"local-dev…"`), and `titleSize` and the heart are sized for that text. If you draw `layoutCanopy` output yourself, draw `title ?? label`. A grove with room keeps every title whole, and the region in the lens always has its whole title. The renderer shows the whole name again wherever its heart has room for it as the view is now.
+
+A morph between two layouts that draw different regions shrinks a region that is leaving to nothing where it stands, and grows one that is arriving from nothing. A frame marks such a region with `untitled` once its heart is too small for its title: do not draw a title on it. `checkFrame` does not ask an `untitled` region for one. When `previous` is passed and the regions do not all fit in the places they had there, the overview is laid out again from fresh places before anything is folded.
+
 ## City
 
 With a few thousand nodes a topic turns into a heap of leaves. A third level of regions sorts them: a region whose `parent` is a topic becomes a building on that topic's table, and its nodes are leaves on the building. Nothing else changes in the input, and a grove without such regions is laid out exactly as before.
@@ -96,7 +100,7 @@ What `checkGuarantees` and `checkFrame` check on top of the canopy's guarantees:
 
 In the lens the plazas of the focused region grow to what their names need where the lens camera stops, at most `params.plazaShare` of the table (0.45 by default), so the quarter names are there when the lens has opened. On a large district with long names that is a real share of each table: eight names of 80 px on one screen need the room. Lower `plazaShare` to give the buildings more and let the names wait for the zoom. Building names come closer in the lens, and most still need some zoom. Search, selection, routes, the time dial, fallen leaves and the morph treat a leaf on a building like any other leaf. Hovering a building gives `renderTooltip` a hit `{ type: "building", id, region, quarter }`, a click opens the lens on its region, a double click flies to it, and `flyTo` and `screenOf` take a building id. The outline tree gets a level for buildings between topics and nodes.
 
-Levels below the third fold into their building. A region with fewer than three topics keeps them when one of them carries buildings. On a viewport so narrow that small regions are folded into one group, the buildings of a folded region are not drawn and their nodes are leaves of its tuft.
+Levels below the third fold into their building. A region with fewer than three topics keeps them when one of them carries buildings. The region's own nodes then go to a quarter of their own, named "other", or to the quarter that already has that name. Set `LayoutOptions.rest` (or `Strings.rest` in the renderer) to rename it. In such a region the names of plain topics may also go on two lines. On a viewport so narrow that small regions are folded into one group, the buildings of a folded region are not drawn and their nodes are leaves of its tuft.
 
 ## React
 
@@ -113,7 +117,7 @@ import { Voronoi3D } from "@shiftbloom-studio/webgl-voronoi3d/react";
   highlight={searchHits} // Set or Map of node ids
   inset={{ top: 0, right: 360, bottom: 0, left: 0 }}
   renderTooltip={(hit) => <Tip id={hit.id} />}
-  ref={handle} // { flyTo, resetView, setView, screenOf, checkGuarantees, layout, rhizome, view }
+  ref={handle} // { flyTo, resetView, setView, screenOf, checkGuarantees, layout, frame, rhizome, view }
 />;
 ```
 
@@ -130,7 +134,7 @@ Nodes with `state: "fallen"` (replaced, superseded) lie flat on the ground insid
 <input type="range" min={0} max={1} step={0.01} value={depth} onChange={(e) => setDepth(+e.target.value)} aria-label="Depth" />
 ```
 
-The component fills its parent. Every stateful prop works controlled (value plus callback) or uncontrolled (`defaultFocus`, `defaultSelected`, `defaultView`). Keep `regions` and `nodes` referentially stable (for example with `useMemo`); a new array means a new layout. Peer dependencies: `react >= 19` and `three >= 0.170`.
+The component fills its parent. Every stateful prop works controlled (value plus callback) or uncontrolled (`defaultFocus`, `defaultSelected`, `defaultView`). Keep `regions` and `nodes` referentially stable (for example with `useMemo`); a new array means a new layout. Closing the lens goes back to the overview exactly as it was laid out, every region in its place, only when the same `regions`, `nodes`, `params` and `measure` objects are passed as when the overview was made; with new ones the overview is laid out again from where the lens left the cells. `handle.frame` is the frame on screen: mid-morph the one on its way, else the layout's frame, made once per layout. Peer dependencies: `react >= 19` and `three >= 0.170`.
 
 Without React, `createCanopy(container, options)` from `@shiftbloom-studio/webgl-voronoi3d/three` takes the same options and returns the same handle plus `update(options)` and `dispose()`.
 

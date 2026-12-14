@@ -5,6 +5,7 @@
 
 import { type JSX, type ReactNode, type Ref, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import type { Violation } from "../core/check.js";
+import type { CanopyFrame } from "../core/morph.js";
 import type { RhizomeLayout } from "../core/rhizome.js";
 import type { CanopyLayout, HubInput, Inset, LinkInput, Measure, NodeInput, Params, RegionInput } from "../core/types.js";
 import { type Canopy, type CanopyHit, type Highlight, createCanopy } from "../three/canopy.js";
@@ -23,6 +24,8 @@ export interface Voronoi3DHandle {
   screenOf(id: string): { x: number; y: number } | null;
   readonly view: View | null;
   readonly layout: CanopyLayout | null;
+  /** What is drawn right now: mid-morph the frame on its way, else the layout as a frame. */
+  readonly frame: CanopyFrame | null;
   readonly rhizome: RhizomeLayout | null;
 }
 
@@ -146,6 +149,9 @@ export function Voronoi3D(props: Voronoi3DProps): JSX.Element {
       screenOf: (id) => canopy.current?.screenOf(id) ?? null,
       get view() {
         return canopy.current?.view ?? null;
+      },
+      get frame() {
+        return canopy.current?.frame ?? null;
       },
       get layout() {
         return canopy.current?.layout ?? null;

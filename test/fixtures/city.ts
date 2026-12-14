@@ -131,6 +131,42 @@ export function denseCity(seed = 7): { regions: RegionInput[]; nodes: NodeInput[
   return { regions, nodes, hubs };
 }
 
+/** The district of `mixedCity` with two quarters, and the one with a plain topic under a long name. */
+export const TWO_QUARTERS = "harbor";
+export const LONG_PLAIN = "atlas/3";
+
+/**
+ * Districts as a memory explorer makes them: a few topics each, some of them with buildings and some plain, and
+ * notes that belong to no topic and sit on the district itself. One district has two quarters only.
+ */
+export function mixedCity(): { regions: RegionInput[]; nodes: NodeInput[]; hubs: HubInput[] } {
+  const regions: RegionInput[] = [];
+  const nodes: NodeInput[] = [];
+  // District, notes of its own, and its topics: name, notes, buildings.
+  const spec: [string, number, [string, number, number][]][] = [
+    ["atlas", 30, [["vectorize · search", 60, 3], ["wrangler · deploys", 45, 2], ["ranking", 25, 0], ["embeddings · cache", 12, 0], ["other", 8, 0]]],
+    [TWO_QUARTERS, 12, [["tides · charts", 40, 3], ["moorings", 9, 0]]],
+    ["lumen", 0, [["lamps · wiring", 50, 4], ["sensors", 30, 2], ["scenes", 20, 0]]],
+    ["scout", 20, [["trails", 10, 0], ["gear", 8, 0], ["weather", 6, 0]]],
+    ["profile", 40, []],
+    ["petal", 3, []],
+  ];
+  for (const [d, own, topics] of spec) {
+    const total = own + topics.reduce((s, t) => s + t[1], 0);
+    regions.push({ id: d, parent: null, label: d, caption: `${total} notes`, pin: d === "profile" });
+    for (let i = 0; i < own; i++) nodes.push({ id: `${d}#${i}`, region: d, label: `${d} note ${i}`, rank: ((i * 37) % 100) / 100 });
+    topics.forEach(([name, count, blocks], k) => {
+      const topic = `${d}/${k}`;
+      regions.push({ id: topic, parent: d, label: name });
+      const words = name.split(" · ");
+      for (let b = 0; b < blocks; b++) regions.push({ id: `${topic}/${b}`, parent: topic, label: `${words[b % words.length]!} ${b + 1}` });
+      // A fifth of a topic's notes stay on the quarter, the rest are dealt onto its buildings.
+      for (let i = 0; i < count; i++) nodes.push({ id: `${topic}#${i}`, region: blocks && i % 5 ? `${topic}/${i % blocks}` : topic, label: `${words[0]!} note ${i}`, rank: ((i * 53) % 100) / 100 });
+    });
+  }
+  return { regions, nodes, hubs: [] };
+}
+
 const DISTRICTS = ["harbour", "old town", "market", "mill", "heights", "garden row", "station", "quarry", "riverside", "campus", "foundry", "meadow"];
 const QUARTERS = ["letters", "accounts", "repairs", "recipes", "journeys", "people", "tools", "reading"];
 

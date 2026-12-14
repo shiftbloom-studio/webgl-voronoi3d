@@ -38,6 +38,8 @@ export interface Strings {
   hits: (n: number) => string;
   /** Label of the group region that collects small regions on narrow viewports. */
   more: (n: number) => string;
+  /** Name of the quarter that takes a region's own nodes next to quarters with buildings. Default: "other". */
+  rest?: string;
   overview: string;
   /** Spoken when a hub is selected. */
   hubSummary: (label: string, regions: number) => string;
@@ -75,6 +77,7 @@ export const DEFAULT_STRINGS: Strings = {
   nodeSummary: (label, region) => `${label}, in ${region}`,
   hits: (n) => `${n} ${n === 1 ? "hit" : "hits"}`,
   more: (n) => `${n} more`,
+  rest: "other",
   overview: "Overview",
   hubSummary: (label, regions) => `${label}, shared by ${regions} ${regions === 1 ? "region" : "regions"}`,
   belowGround: "Below ground",

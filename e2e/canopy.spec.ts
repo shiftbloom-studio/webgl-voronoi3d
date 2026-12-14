@@ -274,11 +274,246 @@ test("the lens lists the region's notes in its heart, clear of every other label
   await expect.poll(() => page.evaluate(() => window.__canopy!.view!.zoom)).toBe(1);
 });
 
+test("long note lines in the lens get the width the heart has for them, and end where it ends", async ({ page }, info) => {
+  await page.goto("/?city=0&motion=0&notes=long&focus=library");
+  await page.waitForFunction(() => window.__canopy?.layout?.focus === "library");
+  const items = page.locator("[data-node]:visible");
+  await expect(items.first()).toBeVisible();
+  for (const az of [-35, 90, 200]) {
+    await page.evaluate((a) => window.__canopy!.setView({ azimuth: (a * Math.PI) / 180 }, false), az);
+    await page.waitForTimeout(50);
+    const lines = await page.evaluate(() => {
+      const list = document.querySelector<HTMLElement>("[data-node]")!.parentElement!;
+      const box = (el: HTMLElement) => {
+        const b = el.getBoundingClientRect();
+        return { left: b.left, right: b.right, top: b.top, bottom: b.bottom, cut: el.scrollWidth > el.clientWidth };
+      };
+      return {
+        rects: [...list.children].filter((el) => el.getBoundingClientRect().width > 0).map((el) => box(el as HTMLElement)),
+        // Every other label that shows: titles, topic names, hub names.
+        others: [...list.parentElement!.children].filter((el) => el !== list && getComputedStyle(el).opacity !== "0" && el.textContent && el.getBoundingClientRect().width > 0).map((el) => box(el as HTMLElement)),
+      };
+    });
+    expect(lines.rects.length).toBeGreaterThan(2);
+    // Every label is longer than its line, so every line is cut, and at least one line is longer than the 220 px
+    // a line used to end at, whatever room the heart had.
+    expect(lines.rects.every((b) => b.cut)).toBe(true);
+    expect(Math.max(...lines.rects.map((b) => b.right - b.left))).toBeGreaterThan(240);
+    // The lines differ: the heart is widest at its middle.
+    expect(new Set(lines.rects.map((b) => Math.round(b.right - b.left))).size).toBeGreaterThan(1);
+    // No line reaches a name outside the heart.
+    for (const a of lines.rects) for (const b of lines.others) expect(a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5, "a line on another label").toBe(false);
+  }
+  expect(await violations(page)).toEqual([]);
+  await info.attach("lens with long note lines", { body: await page.screenshot(), contentType: "image/png" });
+});
+
 test("a lens open from the start gets its camera at once", async ({ page }) => {
   await page.goto("/?motion=0&focus=home");
   await page.waitForFunction(() => window.__canopy?.layout?.focus === "home");
   const lens = await page.evaluate(() => ({ view: window.__canopy!.view!, maxTilt: window.__canopy!.layout!.params.maxTilt }));
   expect(lens.view.tilt).toBeCloseTo(lens.maxTilt, 5);
   expect(lens.view.zoom).toBeGreaterThan(1);
+  expect(await violations(page)).toEqual([]);
+});
+
+test("a lens that folds regions into the group opens and closes in one movement", async ({ page }) => {
+  // On a narrow window the other titles leave the lens no room, and the smallest regions fold while it is open.
+  await page.setViewportSize({ width: 760, height: 900 });
+  await page.goto("/?city=0&motion=0");
+  await page.waitForFunction(() => Boolean(window.__canopy?.layout));
+  const ids = () => page.evaluate(() => window.__canopy!.layout!.regions.map((r) => r.id).sort().join(" "));
+  const centre = async (name: string) => {
+    const b = (await page.locator("b", { hasText: new RegExp(`^${name}$`) }).boundingBox())!;
+    return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+  };
+  // Which lenses fold depends on the fonts of the machine: those that draw other regions than the overview. Of
+  // these, the one lowest on the screen is clicked, clear of the controls at the top.
+  const overview = await ids();
+  let folding: string | null = null;
+  let lowest = 0;
+  for (const name of overview.split(" ")) {
+    const y = (await centre(name)).y;
+    await page.goto(`/?city=0&motion=0&focus=${name}`);
+    await page.waitForFunction(() => Boolean(window.__canopy?.layout));
+    if ((await ids()) !== overview && y > lowest) [folding, lowest] = [name, y];
+    await page.goto("/?city=0&motion=0");
+    await page.waitForFunction(() => Boolean(window.__canopy?.layout));
+  }
+  expect(folding, "a lens that folds at 760x900").not.toBeNull();
+
+  await page.goto("/?city=0");
+  await page.waitForFunction(() => Boolean(window.__canopy?.layout));
+  /** Every frame drawn for 900 ms: how far the morph is, and each region's share of the bed and its centre. */
+  const sample = () =>
+    page.evaluate(async () => {
+      const bed = Math.PI * window.__canopy!.layout!.params.bedRadius ** 2;
+      const out: { k: number; violations: number; regions: Record<string, [number, number, number]> }[] = [];
+      const read = () => {
+        const frame = window.__canopy!.frame!;
+        const regions: Record<string, [number, number, number]> = {};
+        for (const r of frame.regions) {
+          // The centre of the area. The mean of the corners moves when a cell gets a corner or loses one, which
+          // every neighbour of a region that folds does on the last frames, without the cell going anywhere.
+          let area = 0;
+          let x = 0;
+          let y = 0;
+          r.poly.forEach((p, i) => {
+            const q = r.poly[(i + 1) % r.poly.length]!;
+            const cross = p[0] * q[1] - q[0] * p[1];
+            area += cross / 2;
+            x += (p[0] + q[0]) * cross;
+            y += (p[1] + q[1]) * cross;
+          });
+          regions[r.id] = area ? [Math.abs(area) / bed, x / (6 * area), y / (6 * area)] : [0, r.poly[0]?.[0] ?? 0, r.poly[0]?.[1] ?? 0];
+        }
+        out.push({ k: frame.k, violations: window.__canopy!.checkGuarantees().length, regions });
+      };
+      read();
+      const t0 = performance.now();
+      while (performance.now() - t0 < 900) {
+        await new Promise((r) => requestAnimationFrame(r));
+        read();
+      }
+      return out;
+    });
+  /**
+   * Between two frames a region's area changes by its share of the way the morph went between them (k is the
+   * morph's position; a quarter more is allowed), plus 2 % of the bed for the cells settling. Its centre moves
+   * by no more than twice its share of the way, plus 6 % of the bed's radius. A region that is cut in or out
+   * halfway changes by all of its area in one frame, however short that frame is.
+   */
+  const jumps = (frames: Awaited<ReturnType<typeof sample>>, radius: number) => {
+    const first = frames[0]!.regions;
+    const last = frames.at(-1)!.regions;
+    const out: string[] = [];
+    for (let i = 1; i < frames.length; i++) {
+      const [a, b] = [frames[i - 1]!, frames[i]!];
+      // The last frame of the morph and the layout at rest are the same canopy; k starts again at 0 there.
+      const dk = Math.max(0, (b.k === 0 && a.k > 0 ? 1 : b.k) - a.k);
+      for (const id of new Set([...Object.keys(a.regions), ...Object.keys(b.regions)])) {
+        const [pa, pb] = [a.regions[id], b.regions[id]];
+        const way = Math.abs((last[id]?.[0] ?? 0) - (first[id]?.[0] ?? 0));
+        const step = Math.abs((pb?.[0] ?? 0) - (pa?.[0] ?? 0));
+        if (step > 1.25 * dk * way + 0.02) out.push(`${id}: ${(step * 100).toFixed(1)} % of the bed in one frame (k ${a.k.toFixed(2)} to ${b.k.toFixed(2)})`);
+        if (!pa || !pb || !first[id] || !last[id]) continue;
+        const far = Math.hypot(last[id]![1] - first[id]![1], last[id]![2] - first[id]![2]);
+        const move = Math.hypot(pb[1] - pa[1], pb[2] - pa[2]);
+        if (move > 2 * dk * far + 0.06 * radius) out.push(`${id}: moved ${((move / radius) * 100).toFixed(1)} % of the radius in one frame (k ${a.k.toFixed(2)} to ${b.k.toFixed(2)})`);
+      }
+    }
+    return out;
+  };
+  const radius = await page.evaluate(() => window.__canopy!.layout!.params.bedRadius);
+
+  const at = await centre(folding!);
+  await page.mouse.click(at.x, at.y);
+  const opening = await sample();
+  await expect.poll(() => page.evaluate(() => window.__canopy!.layout?.focus)).toBe(folding);
+  expect(await ids()).not.toBe(overview);
+  expect(opening.filter((f) => f.k > 0 && f.k < 1).length, "frames of the opening morph").toBeGreaterThan(1);
+  expect(opening.filter((f) => f.violations > 0)).toEqual([]);
+  expect(jumps(opening, radius)).toEqual([]);
+
+  await page.getByRole("button", { name: "overview" }).click();
+  const closing = await sample();
+  await expect.poll(() => page.evaluate(() => window.__canopy!.layout?.focus ?? null)).toBeNull();
+  expect(await ids()).toBe(overview);
+  expect(closing.filter((f) => f.k > 0 && f.k < 1).length, "frames of the closing morph").toBeGreaterThan(1);
+  expect(closing.filter((f) => f.violations > 0)).toEqual([]);
+  expect(jumps(closing, radius)).toEqual([]);
+});
+
+test("closing the lens gives back the overview it was opened from", async ({ page }) => {
+  const places = () => page.evaluate(() => JSON.stringify(window.__canopy!.layout!.regions.map((r) => [r.id, r.cell])));
+  const overview = await places();
+  for (const name of ["library", "inbox"]) {
+    const title = page.locator("b", { hasText: new RegExp(`^${name}$`) });
+    const box = (await title.boundingBox())!;
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await expect.poll(() => page.evaluate(() => window.__canopy!.layout?.focus)).toBe(name);
+    expect(await places()).not.toBe(overview);
+    await page.getByRole("button", { name: "overview" }).click();
+    await expect.poll(() => page.evaluate(() => window.__canopy!.layout?.focus ?? null)).toBeNull();
+    // Not a layout like it: the same one, every cell where it was.
+    expect(await places()).toBe(overview);
+  }
+  expect(await violations(page)).toEqual([]);
+});
+
+test("the frame on screen is the same object on every read while nothing moves, and a new one for a new layout", async ({ page }) => {
+  const same = () =>
+    page.evaluate(() => {
+      const w = window as unknown as { __frame?: unknown };
+      const c = window.__canopy!;
+      const kept = c.frame === c.frame && c.frame === w.__frame;
+      w.__frame = c.frame;
+      return { kept, ids: c.frame!.regions.map((r) => r.id).join(" "), layout: c.layout!.regions.map((r) => r.id).join(" ") };
+    });
+  const first = await same();
+  expect(first.ids).toBe(first.layout);
+  expect((await same()).kept).toBe(true);
+  const title = page.locator("b", { hasText: /^library$/ });
+  const box = (await title.boundingBox())!;
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await expect.poll(() => page.evaluate(() => window.__canopy!.layout?.focus)).toBe("library");
+  await page.waitForFunction(() => window.__canopy!.frame === window.__canopy!.frame);
+  const opened = await same();
+  expect(opened.kept).toBe(false);
+  expect(opened.ids).toBe(opened.layout);
+  expect((await same()).kept).toBe(true);
+  // Moving the view is no new layout.
+  await page.evaluate(() => window.__canopy!.setView({ zoom: 2 }, false));
+  expect((await same()).kept).toBe(true);
+});
+
+test("a long title on a region that holds little is cut short in the overview, and whole where its heart has room", async ({ page }) => {
+  await page.goto("/?crowded=1&motion=0");
+  await page.waitForFunction(() => Boolean(window.__canopy?.layout));
+  const titles = () => page.evaluate(() => [...document.querySelectorAll<HTMLElement>("[aria-hidden=true] > div > b")].map((b) => b.textContent ?? ""));
+  const cut = await page.evaluate(() => window.__canopy!.layout!.regions.filter((r) => r.title).map((r) => ({ id: r.id, label: r.label, title: r.title! })));
+  // Which names are cut depends on the fonts of the machine; several of this grove's are twenty letters long.
+  expect(cut.length).toBeGreaterThan(2);
+  for (const r of cut) {
+    expect(r.title.endsWith("…")).toBe(true);
+    expect(r.label.startsWith(r.title.slice(0, -1))).toBe(true);
+  }
+  // A heart that has room for the whole name as the view is now shows it; the others show the short one.
+  const shown = await titles();
+  const short = cut.filter((r) => !shown.includes(r.label));
+  expect(short.length).toBeGreaterThan(1);
+  for (const r of short) expect(shown).toContain(r.title);
+  expect(await violations(page)).toEqual([]);
+
+  // Zoomed in, every heart is four times as wide on screen and holds the whole name.
+  await page.evaluate(() => window.__canopy!.setView({ zoom: 4 }, false));
+  const missing = async (want: (r: (typeof cut)[number]) => string, of = cut) => {
+    const now = await titles();
+    return of.filter((r) => !now.includes(want(r))).map((r) => r.id);
+  };
+  await expect.poll(() => missing((r) => r.label)).toEqual([]);
+  for (const text of await titles()) expect(text.endsWith("…")).toBe(false);
+  // And each sits inside its own heart: no two titles touch.
+  const rects = await page.evaluate(() =>
+    [...document.querySelectorAll<HTMLElement>("[aria-hidden=true] > div")]
+      .filter((el) => getComputedStyle(el).opacity !== "0" && el.textContent && el.getBoundingClientRect().width > 0)
+      .map((el) => el.getBoundingClientRect())
+      .map((r): [number, number, number, number] => [r.left, r.top, r.right, r.bottom]),
+  );
+  for (let i = 0; i < rects.length; i++)
+    for (let j = i + 1; j < rects.length; j++) {
+      const [a, b] = [rects[i]!, rects[j]!];
+      expect(a[0] < b[2] - 0.5 && b[0] < a[2] - 0.5 && a[1] < b[3] - 0.5 && b[1] < a[3] - 0.5).toBe(false);
+    }
+
+  // Back at the overview the names are short again.
+  await page.evaluate(() => window.__canopy!.setView({ zoom: 1 }, false));
+  await expect.poll(() => missing((r) => r.title, short)).toEqual([]);
+
+  // In the lens the opened region has its whole name at once; the others keep the short one.
+  const first = short[0]!;
+  await page.goto(`/?crowded=1&motion=0&focus=${first.id}`);
+  await page.waitForFunction((id) => window.__canopy?.layout?.focus === id, first.id);
+  expect(await titles()).toContain(first.label);
   expect(await violations(page)).toEqual([]);
 });
