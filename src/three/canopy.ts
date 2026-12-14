@@ -246,6 +246,11 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     room: number;
     need: number;
     caption?: HTMLSpanElement;
+    /**
+     * Titles that are drawn shorter than the region's name: the element that holds the name, the name in full
+     * with its size, and which of the two it shows. The whole name comes back where the heart has room for it.
+     */
+    name?: { el: HTMLElement; short: string; full: string; size: { width: number; height: number }; shortSize: { width: number; height: number }; whole: boolean };
     /** The title of a region that only the layout a morph comes from draws: it goes when the morph ends. */
     leaving?: true;
   }
@@ -254,6 +259,8 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
   let overview: { layout: CanopyLayout; made: unknown[] } | null = null;
   /** Regions of the layout a running morph comes from that the new one does not draw. */
   let leaving: CanopyLayout["regions"] = [];
+  /** The layout a running morph comes from: a title that is cut short there and whole where the morph goes starts short. */
+  let comingFrom: CanopyLayout | null = null;
 
   // ---------------------------------------------------------------- view
   const screen: Screen = { width: 1, height: 1, inset: opts.inset ?? { top: 0, right: 0, bottom: 0, left: 0 } };
@@ -396,6 +403,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     // Regions that fold away on the way are drawn next to the ones that take their place, each with its trunks
     // and, while its heart holds it, its title.
     leaving = from.regions.filter((r) => !to.regions.some((x) => x.id === r.id));
+    comingFrom = from;
     build(frameOf(from), sticks(from) + sticks(to));
     morph = { from, to, start: performance.now(), old };
     if (old && world) for (const m of Object.values(old.meshes)) world.add(m);
@@ -443,6 +451,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     for (const l of labels) if (l.leaving) l.el.remove();
     labels = labels.filter((l) => !l.leaving);
     leaving = [];
+    comingFrom = null;
     if (morph.old) disposeLeaves(morph.old);
     if (leaves) for (const m of Object.values(leaves.meshes)) m.visible = true;
     morph = null;
@@ -602,7 +611,9 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
       el.style.cssText = `${base};color:${theme.ink}`;
       const b = document.createElement("b");
       b.style.cssText = `display:block;font:${theme.fonts.title};line-height:22px`;
-      b.textContent = r.label;
+      // Cut short here, or where a running morph comes from: the title has both texts, and shows the short one first.
+      const short = r.title ? r : comingFrom?.regions.find((x) => x.id === r.id && x.title);
+      b.textContent = short?.title ?? r.label;
       const span = document.createElement("span");
       span.style.cssText = `display:block;font:${theme.fonts.caption};line-height:14px;letter-spacing:.12em;opacity:.62`;
       span.textContent = r.caption ?? "";
@@ -619,6 +630,18 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
         room: r.heart.r,
         need: 0,
         caption: span,
+        ...(short?.title
+          ? {
+              name: {
+                el: b,
+                short: short.title,
+                full: r.label,
+                size: r.title ? { width: Math.max(measure(r.label, "title").width, r.titleSize.width), height: r.titleSize.height } : r.titleSize,
+                shortSize: short.titleSize,
+                whole: false,
+              },
+            }
+          : {}),
         ...(layout.regions.includes(r) ? {} : { leaving: true as const }),
       });
     }
@@ -695,6 +718,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
   function placeLabels(pr: Projection) {
     // Mid-morph, titles ride on the hearts of the frame on screen; names of topics and buildings wait for the new layout.
     const hearts = shown ? new Map(shown.regions.map((r) => [r.id, r.untitled ? null : r.heart])) : null;
+    const cut = shown ? new Set(shown.regions.filter((r) => r.title).map((r) => r.id)) : null;
     // Below the middle of the dial the titles move to the trunk bases on the ground, on a paper pill.
     const below = depth > 0.5;
     const taken: Rect[] = [];
@@ -714,15 +738,28 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
       let scale = 1;
       // In the lens, everything outside the focused region steps back with its veil.
       const away = lensCrown && !below && (l.kind === "title" ? l.id !== focus : !lensTufts().has(l.tuft ?? l.id));
+      let size = l.size;
+      if (l.kind === "title" && l.name) {
+        // A name that was cut short is whole again once its heart holds it as the view is now (zoomed in, or seen
+        // from above). It comes back with a little room to spare and goes when the room is gone, so it does not flicker.
+        // Mid-morph the frame says which of the two its heart holds.
+        const has = (room * pr.z * 0.97) / Math.hypot(l.name.size.width / 2, l.name.size.height / (2 * Math.cos(view.tilt)));
+        const whole = cut && !(below && l.ground) ? show && !cut.has(l.id) : show && has >= (l.name.whole ? 1 : 1.03);
+        if (whole !== l.name.whole) {
+          l.name.whole = whole;
+          l.name.el.textContent = whole ? l.name.full : l.name.short;
+        }
+        size = whole ? l.name.size : l.name.shortSize;
+      }
       if (l.kind === "title") {
-        scale = titleScale(room, pr.z, l.size.width, l.size.height, view.tilt);
+        scale = titleScale(room, pr.z, size.width, size.height, view.tilt);
         // A title with a reading list under it shrinks back to its base size when the list needs the room.
-        if (lensList && l.id === focus && scale > 1 && !listFits(l.size.width * scale, l.size.height * scale, room * pr.z)) scale = 1;
+        if (lensList && l.id === focus && scale > 1 && !listFits(size.width * scale, size.height * scale, room * pr.z)) scale = 1;
         // Below ground, and behind the lens's veil, a title sits on a paper pill so nothing shows through it.
         l.el.style.background = below || away ? theme.paper : "";
         l.el.style.borderRadius = below || away ? "10px" : "";
-        const w = l.size.width * scale;
-        const h = l.size.height * scale;
+        const w = size.width * scale;
+        const h = size.height * scale;
         if (lensList && l.id === focus) {
           const block = placeList(x, y, w, h, room * pr.z, show && !below);
           y -= block / 2;
@@ -737,8 +774,8 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
       // Behind the veil, a title cut by the edge of the screen says less than none: it is hidden.
       if (away && l.kind === "title" && show) {
         const sr = safeRect(screen);
-        const w = (l.size.width * scale) / 2;
-        const h = (l.size.height * scale) / 2;
+        const w = (size.width * scale) / 2;
+        const h = (size.height * scale) / 2;
         if (x - w < sr.x || x + w > sr.x + sr.w || y - h < sr.y || y + h > sr.y + sr.h) show = false;
       }
       l.el.style.opacity = show ? (away && l.kind !== "title" ? "0.45" : "1") : "0";
