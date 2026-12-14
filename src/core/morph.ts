@@ -139,18 +139,24 @@ function blend(a: CanopyLayout, b: CanopyLayout, k: number): { frame: CanopyFram
   // A title that is not the same at both ends (cut short in the overview, whole in the lens) asks for room as the
   // cell gets it: the room of the one it comes from at first, of the one it goes to at the end.
   const need = ends.map(([ra, rb]) => (ra && rb && holdsTitle(ra.heart, ra.titleDisc) && holdsTitle(rb.heart, rb.titleDisc) ? lerp(ra.titleDisc, rb.titleDisc, t) * 1.1 : 0));
+  // A round in which no tight cell got more room than in the one before is the last: more asking does not help.
+  const had: number[] = [];
   for (let round = 0; round < 6; round++) {
     let tight = false;
+    let gained = round === 0;
     cells.forEach((c, i) => {
       const inner = insetPoly(c, p.gapRegion / 2);
       const have = inner.length >= 3 ? incircle(inner).r : 0;
+      const before = had[i];
+      had[i] = have;
       if (have >= need[i]!) return;
+      if (before === undefined || have > before * 1.01) gained = true;
       const more = Math.min(most[i]!, T[i]! * (have > 0 ? Math.min(3, Math.max(1.15, (need[i]! / have) ** 2 * 1.06)) : 3));
       if (more <= T[i]!) return;
       T[i] = more;
       tight = true;
     });
-    if (!tight) break;
+    if (!tight || !gained) break;
     cells = fitWeights(b.bed, sites, weights, T, 8, true, there);
   }
 
@@ -548,6 +554,7 @@ function fitWeights(B: Polygon, S: Vec2[], W: number[], T: number[], iterations 
   const bed = passing ? Math.abs(polyArea(B)) : 0;
   const near = passing && !capped ? S.map((s, i) => Math.max(1e-3, S.reduce((m, o, j) => (j === i ? m : Math.min(m, Math.hypot(s[0] - o[0], s[1] - o[1]))), Infinity))) : [];
   let cells = powerCells(B, S, W);
+  const stall: number[] = [];
   for (let it = 0; it < iterations * 3; it++) {
     let worst = 0;
     for (let i = 0; i < S.length; i++) {
@@ -572,38 +579,85 @@ function fitWeights(B: Polygon, S: Vec2[], W: number[], T: number[], iterations 
       W[i] = R[i]! * R[i]!;
     }
     if (worst < 0.01 || (it >= iterations && worst < 0.2)) break;
+    // Between two layouts, a cell that cannot get its area (held back by its neighbours, or asking for room
+    // for its title that its place does not give) does not get it from more steps: once the worst cell has not
+    // come nearer for two steps, the cells are taken as they are.
+    if (there && it >= iterations && worst > 0.98 * (stall[it - 2] ?? Infinity)) break;
+    stall.push(worst);
     cells = powerCells(B, S, W);
   }
   return cells;
 }
 
-/** The cell of site i at weight w, the others as they are. */
-function cellAt(B: Polygon, S: Vec2[], W: number[], i: number, w: number): Polygon {
-  let P: Polygon = [...B];
+/**
+ * The cell of site i at weight w, the others as they are. `order` lists the other sites nearest first: their
+ * half-planes cut the bed down to a few corners at once, and the far ones then clip a small polygon.
+ */
+function cellAt(B: Polygon, S: Vec2[], W: number[], i: number, w: number, order: number[]): Polygon {
+  let P: Polygon = B;
   const s = S[i]!;
   const ss = s[0] * s[0] + s[1] * s[1];
-  for (let j = 0; j < S.length && P.length; j++) {
-    if (j === i) continue;
+  for (let k = 0; k < order.length && P.length; k++) {
+    const j = order[k]!;
     const o = S[j]!;
     P = clipHalf(P, 2 * (o[0] - s[0]), 2 * (o[1] - s[1]), o[0] * o[0] + o[1] * o[1] - ss + w - W[j]!);
   }
   return P;
 }
 
-/** The weight at which the cell of site i has the area `target` while the others keep theirs. A cell grows with its weight, so the weight is found by halving. */
+/**
+ * The weight at which the cell of site i has the area `target` while the others keep theirs. A cell grows with its
+ * weight, so the weight is bracketed and then found by false position (Illinois), which needs a handful of cells
+ * where halving needed two dozen. It stops once the area is within a thousandth of the target, or of a small share
+ * of the bed for a cell that is meant to be (almost) nothing: finer than fitWeights asks for.
+ */
 function weightFor(B: Polygon, S: Vec2[], W: number[], i: number, target: number): number {
+  const s = S[i]!;
+  const dist = S.map((o) => Math.hypot(o[0] - s[0], o[1] - s[1]));
+  const order = S.map((_, j) => j)
+    .filter((j) => j !== i)
+    .sort((x, y) => dist[x]! - dist[y]! || x - y);
   const area = (w: number) => {
-    const c = cellAt(B, S, W, i, w);
+    const c = cellAt(B, S, W, i, w, order);
     return c.length >= 3 ? Math.abs(polyArea(c)) : 0;
   };
+  const tol = 1e-3 * Math.max(target, Math.abs(polyArea(B)) * 0.004);
   let lo = W[i]!;
   let hi = W[i]!;
-  for (let step = 16, k = 0; k < 40 && area(hi) < target; k++, step *= 2) hi += step;
-  for (let step = 16, k = 0; k < 40 && area(lo) > target; k++, step *= 2) lo -= step;
+  let fHi = area(hi) - target;
+  let fLo = fHi;
+  if (Math.abs(fHi) <= tol) return hi;
+  for (let step = 16, k = 0; k < 40 && fHi < 0; k++, step *= 2) {
+    lo = hi;
+    fLo = fHi;
+    hi += step;
+    fHi = area(hi) - target;
+  }
+  for (let step = 16, k = 0; k < 40 && fLo > 0; k++, step *= 2) {
+    hi = lo;
+    fHi = fLo;
+    lo -= step;
+    fLo = area(lo) - target;
+  }
+  if (fLo > 0) return lo;
+  if (fHi < 0) return hi;
+  let side = 0;
   for (let k = 0; k < 24 && hi - lo > 1e-6; k++) {
-    const mid = (lo + hi) / 2;
-    if (area(mid) < target) lo = mid;
-    else hi = mid;
+    // False position, with the stale end's value halved so a flat stretch (a cell at nothing) does not stall it.
+    const mid = fHi - fLo > 0 ? Math.min(hi, Math.max(lo, (lo * fHi - hi * fLo) / (fHi - fLo))) : (lo + hi) / 2;
+    const f = area(mid) - target;
+    if (Math.abs(f) <= tol) return mid;
+    if (f < 0) {
+      lo = mid;
+      fLo = f;
+      if (side === -1) fHi /= 2;
+      side = -1;
+    } else {
+      hi = mid;
+      fHi = f;
+      if (side === 1) fLo /= 2;
+      side = 1;
+    }
   }
   return (lo + hi) / 2;
 }
