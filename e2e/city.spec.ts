@@ -174,6 +174,25 @@ test("a large district with long names: the lens opens, and every quarter name i
   }
 });
 
+test("districts with few topics and notes of their own: in the lens no tuft with leaves is without a name, and the names show", async ({ page }, info) => {
+  // Two quarters, one of them with buildings, and twelve notes on the district itself: they sit on a quarter
+  // named for them. A plain topic with a long name next to quarters with buildings is set on two lines.
+  for (const [district, named] of [
+    ["harbor", ["moorings", "other", "tides · charts"]],
+    ["atlas", ["embeddings · cache", "other", "ranking", "vectorize · search", "wrangler · deploys"]],
+  ] as const) {
+    await ready(page, `/?mixed=1&motion=0&focus=${district}`);
+    const tufts = await page.evaluate((d) => window.__canopy!.layout!.tufts.filter((t) => t.region === d).map((t) => ({ id: t.id, label: t.label, leaves: t.leaves.length })), district);
+    expect(tufts.filter((t) => t.leaves && !t.label)).toEqual([]);
+    expect(tufts.map((t) => t.label).filter(Boolean).sort()).toEqual([...named]);
+    const ids = tufts.filter((t) => t.label).map((t) => t.id);
+    await expect.poll(() => opacities(page, ids)).toEqual(ids.map(() => "1"));
+    expectApart(await shownLabels(page));
+    expect(await violations(page)).toEqual([]);
+    await info.attach(`lens on ${district}`, { body: await page.screenshot(), contentType: "image/png" });
+  }
+});
+
 test("zoomed in on a quarter, every building whose roof holds its name shows it", async ({ page }) => {
   await ready(page, "/?motion=0&dense=1");
   await page.evaluate(() => {
