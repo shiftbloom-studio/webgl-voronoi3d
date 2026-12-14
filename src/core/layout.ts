@@ -60,7 +60,8 @@ const LENS_GROWTH = 1.6;
  * of its length, and a region that was little more than a long name got one of the largest cells. A title of
  * more than TITLE_WHOLE characters keeps as many as fit the room its region's share of the content gives it
  * TITLE_ROOM times over, at least TITLE_KEEP, and ends in an ellipsis. Never fewer than three are cut. The
- * region in the lens has its whole title.
+ * region in the lens has its whole title. Titles are cut only in a crowded grove: one whose overview with whole
+ * titles would fold regions. A grove with room keeps every title whole, in the overview and in the lens.
  */
 const TITLE_WHOLE = 12;
 const TITLE_KEEP = 9;
@@ -201,7 +202,34 @@ function group(
   return [...top.filter((t) => !take.includes(t) && t !== g), g];
 }
 
+/**
+ * Whether titles are cut in a grove: only when its overview with whole titles would fold regions, or could not
+ * give every heart its title. Kept per `nodes` array for the last few groves asked about, since a lens asks again.
+ */
+const crowdedCache = new WeakMap<NodeInput[], { key: unknown[]; crowded: boolean }[]>();
+
 export function layoutCanopy(input: { regions: RegionInput[]; nodes: NodeInput[] }, viewport: Viewport, measure: Measure, options: LayoutOptions = {}): CanopyLayout {
+  // A grove whose titles are all short has nothing to cut.
+  const long = input.regions.some((r) => !r.parent && [...r.label].length > TITLE_WHOLE);
+  if (!long) return layoutWith(input, viewport, measure, options, false).layout;
+  const plain = !options.focus && !options.previous && !options.areaBoost;
+  const key = [input.regions, viewport.width, viewport.height, viewport.inset?.top, viewport.inset?.right, viewport.inset?.bottom, viewport.inset?.left, measure, options.params, options.more, options.rest];
+  const known = crowdedCache.get(input.nodes)?.find((e) => e.key.every((x, i) => x === key[i]));
+  let crowded = known?.crowded;
+  if (crowded === undefined) {
+    // The overview with whole titles, laid out cold: when it is the one asked for and has room, it is the answer.
+    const whole = layoutWith(input, viewport, measure, { params: options.params, more: options.more, rest: options.rest }, false);
+    crowded = whole.crowded;
+    const list = crowdedCache.get(input.nodes) ?? [];
+    list.unshift({ key, crowded });
+    list.length = Math.min(list.length, 4);
+    crowdedCache.set(input.nodes, list);
+    if (plain && !crowded) return whole.layout;
+  }
+  return layoutWith(input, viewport, measure, options, crowded).layout;
+}
+
+function layoutWith(input: { regions: RegionInput[]; nodes: NodeInput[] }, viewport: Viewport, measure: Measure, options: LayoutOptions, cut: boolean): { layout: CanopyLayout; crowded: boolean } {
   const p = resolveParams(options.params);
   const more = options.more ?? ((n: number) => `${n} more`);
   const rest = options.rest ?? "other";
@@ -228,7 +256,7 @@ export function layoutCanopy(input: { regions: RegionInput[]; nodes: NodeInput[]
   const titleOf = (t: Top): string => {
     const label = t.input.label;
     const letters = [...label];
-    if (t.members || t.input.id === options.focus || letters.length <= TITLE_WHOLE) return label;
+    if (!cut || t.members || t.input.id === options.focus || letters.length <= TITLE_WHOLE) return label;
     let text = titles.get(t.input.id);
     if (text === undefined) {
       const earned = allShares > 0 ? (TITLE_ROOM * bedArea * share(t)) / allShares : 0;
@@ -412,6 +440,8 @@ export function layoutCanopy(input: { regions: RegionInput[]; nodes: NodeInput[]
     if (built || top.length <= 1) break;
     top = group(top, nodesOf, nodeRegion, buildingsOf, count, more, options.focus ?? null);
   }
+  /** Regions folded, or a heart without room for its title: the grove is crowded. */
+  const crowded = !built || top.some((t) => t.members);
   if (!built) {
     // One region that cannot hold its title at the overview zoom: the viewport is smaller than one title.
     const sizes = top.map(titleSize);
@@ -601,7 +631,7 @@ export function layoutCanopy(input: { regions: RegionInput[]; nodes: NodeInput[]
     sites[t.input.id] = solved.sites[i]!;
     weights[t.input.id] = solved.weights[i]!;
   });
-  return { params: p, viewport, bed, regions, tufts, buildings, sites, weights, nodeRegion, focus: options.focus ?? null, areaError: solved.err };
+  return { layout: { params: p, viewport, bed, regions, tufts, buildings, sites, weights, nodeRegion, focus: options.focus ?? null, areaError: solved.err }, crowded };
 }
 
 interface PendingTuft extends TuftLayout {
