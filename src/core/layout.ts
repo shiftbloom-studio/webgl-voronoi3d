@@ -41,8 +41,8 @@ export function resolveParams(p?: Partial<Params>): Params {
 
 const FOCUS_SHARE_MAX = 0.72;
 /**
- * The reading list in the lens: at most `max` notes under the focused region's title, `line` px apart, at most
- * `width` px wide. The heart is sized for it, and the renderer fills it.
+ * The reading list in the lens: at most `max` notes under the focused region's title, `line` px apart. The heart
+ * is sized for lines of `width` px; the renderer gives each line the width the heart has where the line is drawn.
  */
 export const LENS_LIST = { max: 8, line: 17, width: 220 } as const;
 /** A focused region with this many notes or more takes the full lens share; fewer take less, down to half of it. */

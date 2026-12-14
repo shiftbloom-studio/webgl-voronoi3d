@@ -274,6 +274,40 @@ test("the lens lists the region's notes in its heart, clear of every other label
   await expect.poll(() => page.evaluate(() => window.__canopy!.view!.zoom)).toBe(1);
 });
 
+test("long note lines in the lens get the width the heart has for them, and end where it ends", async ({ page }, info) => {
+  await page.goto("/?city=0&motion=0&notes=long&focus=library");
+  await page.waitForFunction(() => window.__canopy?.layout?.focus === "library");
+  const items = page.locator("[data-node]:visible");
+  await expect(items.first()).toBeVisible();
+  for (const az of [-35, 90, 200]) {
+    await page.evaluate((a) => window.__canopy!.setView({ azimuth: (a * Math.PI) / 180 }, false), az);
+    await page.waitForTimeout(50);
+    const lines = await page.evaluate(() => {
+      const list = document.querySelector<HTMLElement>("[data-node]")!.parentElement!;
+      const box = (el: HTMLElement) => {
+        const b = el.getBoundingClientRect();
+        return { left: b.left, right: b.right, top: b.top, bottom: b.bottom, cut: el.scrollWidth > el.clientWidth };
+      };
+      return {
+        rects: [...list.children].filter((el) => el.getBoundingClientRect().width > 0).map((el) => box(el as HTMLElement)),
+        // Every other label that shows: titles, topic names, hub names.
+        others: [...list.parentElement!.children].filter((el) => el !== list && getComputedStyle(el).opacity !== "0" && el.textContent && el.getBoundingClientRect().width > 0).map((el) => box(el as HTMLElement)),
+      };
+    });
+    expect(lines.rects.length).toBeGreaterThan(2);
+    // Every label is longer than its line, so every line is cut, and at least one line is longer than the 220 px
+    // a line used to end at, whatever room the heart had.
+    expect(lines.rects.every((b) => b.cut)).toBe(true);
+    expect(Math.max(...lines.rects.map((b) => b.right - b.left))).toBeGreaterThan(240);
+    // The lines differ: the heart is widest at its middle.
+    expect(new Set(lines.rects.map((b) => Math.round(b.right - b.left))).size).toBeGreaterThan(1);
+    // No line reaches a name outside the heart.
+    for (const a of lines.rects) for (const b of lines.others) expect(a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5, "a line on another label").toBe(false);
+  }
+  expect(await violations(page)).toEqual([]);
+  await info.attach("lens with long note lines", { body: await page.screenshot(), contentType: "image/png" });
+});
+
 test("a lens open from the start gets its camera at once", async ({ page }) => {
   await page.goto("/?motion=0&focus=home");
   await page.waitForFunction(() => window.__canopy?.layout?.focus === "home");

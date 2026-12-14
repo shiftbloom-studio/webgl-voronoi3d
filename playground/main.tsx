@@ -2,7 +2,8 @@
 //
 // Playground with the seeded sample grove and its city. ?vanilla=1 mounts createCanopy directly instead of the React
 // component, ?city=0 shows the grove without buildings, ?big=1 the large grove (about 5000 notes on 300 buildings),
-// ?forms=1 one building of each form, ?dense=1 a large district with long names (the hard case for the lens).
+// ?forms=1 one building of each form, ?dense=1 a large district with long names (the hard case for the lens),
+// ?notes=long the same notes with labels as long as a sentence.
 
 import { useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -16,8 +17,13 @@ const qs = new URLSearchParams(location.search);
 const seed = Number(qs.get("seed") ?? 7);
 const scale = Number(qs.get("scale") ?? 1);
 const sample = qs.get("forms") === "1" ? formsSheet(seed) : qs.get("dense") === "1" ? denseCity(seed) : qs.get("big") === "1" ? bigCity(seed) : qs.get("city") === "0" ? grove(seed, scale) : cityGrove(seed, scale);
+// ?notes=long gives every note a label as long as a sentence, as notes in a real memory have.
+const long = qs.get("notes") === "long";
 // Every 14th note was replaced: it lies on the ground as leaf litter.
-const data = { ...sample, nodes: sample.nodes.map((n, i) => (i % 14 === 5 ? { ...n, state: "fallen" as const } : n)) };
+const data = {
+  ...sample,
+  nodes: sample.nodes.map((n, i) => ({ ...n, ...(long ? { label: `${n.label ?? n.id}: what was agreed on it, and what is still open` } : {}), ...(i % 14 === 5 ? { state: "fallen" as const } : {}) })),
+};
 const links = groveLinks(data, seed);
 const view = { azimuth: Number(qs.get("az") ?? -35) * (Math.PI / 180), tilt: Number(qs.get("tilt") ?? 46) * (Math.PI / 180) };
 const reducedMotion = qs.get("motion") === "0";

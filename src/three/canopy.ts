@@ -776,24 +776,25 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
   }
 
   /**
-   * The reading list under the focused region's title, inside the ellipse its heart's incircle makes on screen
-   * (radius `rx` px across, squashed by the tilt). Lines are dropped from the end until title and list fit.
-   * Returns how much taller the title block got (0 without a list).
+   * How many list lines fit under a title of w x h px in the heart's ellipse (radius `rx` px across, squashed by
+   * the tilt), and how wide each of them may be: a line gets the width the ellipse has at its lower edge, so the
+   * lines near the middle of the heart are longer than the last one.
    */
-  /** How many list lines fit under a title of w x h px in the heart's ellipse (radius rx px across), and how wide. */
-  function listRoom(w: number, h: number, rx: number, count: number): { n: number; width: number } {
+  function listRoom(w: number, h: number, rx: number, count: number): { n: number; widths: number[] } {
     const ry = rx * Math.cos(view.tilt);
     const inside = (dx: number, dy: number) => (dx / rx) ** 2 + (dy / ry) ** 2 <= 1;
+    const across = (y: number) => 2 * rx * Math.sqrt(Math.max(0, 1 - (y / ry) ** 2)) * 0.94;
     for (let n = count; n > 0; n--) {
       const block = 6 + n * LENS_LIST.line;
       const top = -(h + block) / 2;
-      const bottom = top + h + block;
-      // The title's corners must lie inside the ellipse; the list is as wide as its bottom edge allows.
+      // The title's corners must lie inside the ellipse, and the last line must still be worth reading.
       if (!inside(w / 2, top) || !inside(w / 2, top + h)) continue;
-      const width = Math.min(LENS_LIST.width, 2 * rx * Math.sqrt(Math.max(0, 1 - (bottom / ry) ** 2)) * 0.94);
-      if (width >= Math.min(120, rx)) return { n, width };
+      if (across(top + h + block) < Math.min(120, rx)) continue;
+      // A line above the middle is as wide as the ellipse is at its upper edge.
+      const widths = Array.from({ length: n }, (_, k) => Math.min(across(top + h + 6 + k * LENS_LIST.line), across(top + h + 6 + (k + 1) * LENS_LIST.line)));
+      return { n, widths };
     }
-    return { n: 0, width: 0 };
+    return { n: 0, widths: [] };
   }
 
   const liveItems = () => lensList?.items.filter((it) => grown(nodes.get(it.dataset.node ?? ""))) ?? [];
@@ -806,16 +807,17 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
 
   /**
    * The reading list under the focused region's title, inside the ellipse its heart's incircle makes on screen
-   * (radius `rx` px across, squashed by the tilt). Lines are dropped from the end until title and list fit.
-   * Returns how much taller the title block got (0 without a list).
+   * (radius `rx` px across, squashed by the tilt). Lines are dropped from the end until title and list fit, and
+   * every line is cut where the heart ends for it. Returns how much taller the title block got (0 without a list).
    */
   function placeList(x: number, y: number, w: number, h: number, rx: number, on: boolean): number {
     if (!lensList) return 0;
     const live = liveItems();
-    const { n, width } = on ? listRoom(w, h, rx, live.length) : { n: 0, width: 0 };
+    const { n, widths } = on ? listRoom(w, h, rx, live.length) : { n: 0, widths: [] };
     for (const it of lensList.items) {
       const k = live.indexOf(it);
       it.style.display = k >= 0 && k < n ? "" : "none";
+      if (k >= 0 && k < n) it.style.maxWidth = `${widths[k]!.toFixed(0)}px`;
     }
     if (n <= 0) {
       lensList.el.style.opacity = "0";
@@ -823,12 +825,12 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     }
     const block = 6 + n * LENS_LIST.line;
     const top = y - (h + block) / 2 + h + 6;
+    const width = Math.max(...widths);
     lensList.el.style.width = `${width.toFixed(0)}px`;
     lensList.el.style.transform = `translate(${(x - width / 2).toFixed(1)}px, ${top.toFixed(1)}px)`;
     lensList.el.style.opacity = "1";
     return block;
   }
-
 
   /**
    * Free labels (5.3): hub names go through one greedy solver in screen space. Blockers are the titles, every
