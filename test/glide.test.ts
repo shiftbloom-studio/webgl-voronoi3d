@@ -203,6 +203,38 @@ describe("in a crowded grove", () => {
     }
   });
 
+  it("the group region takes in what folds without a cut inside", () => {
+    // The group is there before and after, with more members in the lens. Its inside used to be cut from one
+    // set of members to the other at the halfway point, and a member could hold the whole group for a frame.
+    const members = (l: CanopyLayout) => l.regions.find((r) => r.members)!.members!;
+    expect(members(lens).length).toBeGreaterThan(members(overview).length);
+    for (const [a, b] of [
+      [overview, lens],
+      [lens, overview],
+    ] as const) {
+      const frames = framesOf(a, b);
+      const worst = steps(frames, b);
+      expect(worst.tuft, worst.at).toBeLessThan(TUFT);
+      // Halfway, the members that are there at both ends and the large ones that join or leave all have ground in the group.
+      const half = frames[STEPS / 2]!;
+      const inGroup = new Set(half.tufts.filter((x) => x.region === "group:more").map((x) => x.id));
+      const bed = Math.abs(polyArea(lens.bed));
+      const large = lens.tufts.filter((x) => x.region === "group:more" && Math.abs(polyArea(x.poly)) > 0.01 * bed).map((x) => x.id);
+      expect(large.filter((id) => !members(overview).includes(id)).length, "large regions that join the group").toBeGreaterThan(2);
+      for (const id of [...overview.tufts.filter((x) => x.region === "group:more").map((x) => x.id), ...large]) expect(inGroup.has(id), `${id} at the halfway point`).toBe(true);
+    }
+  });
+
+  it("interrupted on the way, it turns back from where it is", () => {
+    const mid = layoutAt(overview, lens, 0.4);
+    const shown = interpolateLayout(overview, lens, 0.4);
+    const frames = [shown, ...framesOf(mid, overview)];
+    const worst = steps(frames, overview);
+    expect(worst.region, worst.at).toBeLessThan(AREA);
+    expect(worst.tuft, worst.at).toBeLessThan(TUFT);
+    for (const [i, frame] of frames.entries()) if (i % 3 === 0) expect(kinds(checkFrame(frame, overview)), `frame ${i}`).toEqual({});
+  });
+
   it("a lens on another region moves on from it: what comes out of the group does not push the open region aside", () => {
     const next = layoutCanopy(data, LAPTOP, measure, { focus: "profile", previous: lens });
     expect(next.regions.length).toBeGreaterThan(lens.regions.length);
