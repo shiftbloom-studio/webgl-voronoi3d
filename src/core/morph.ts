@@ -122,11 +122,11 @@ function blend(a: CanopyLayout, b: CanopyLayout, k: number): { frame: CanopyFram
   const areaA = ends.map(([ra]) => (ra ? Math.abs(polyArea(ra.cell)) : 0));
   const areaB = ends.map(([, rb]) => (rb ? Math.abs(polyArea(rb.cell)) : 0));
   const T = areaA.map((x, i) => Math.max(lerp(x, areaB[i]!, t), 1e-9));
-  passApart(sites, from, to, ends, T, p.bedRadius);
+  passApart(sites, from, to, ends, T, t, p.bedRadius);
   // Lerped weights belong to neither arrangement of the sites, and uncapped steps from them can hand one cell
   // the whole bed for a frame. Capped as in the layout itself, every region keeps its cell. A region on its way
-  // in or out does not hold the others back: it ends as nothing, next to whatever takes its place.
-  const solid = ends.map(([ra, rb]) => Boolean(ra && rb));
+  // in or out holds back only what is less there than itself: it ends as nothing, next to whatever takes its place.
+  const solid = ends.map(([ra, rb]) => (ra && rb ? 1 : ra ? 1 - t : t));
   let cells = fitWeights(b.bed, sites, weights, T, 8, solid);
   // The right area can still be the wrong shape: a cell whose site passes close to another's thins out. Such a
   // cell gets more area until its heart has room for the title again, as the layout itself does (a few rounds).
@@ -245,11 +245,13 @@ function blend(a: CanopyLayout, b: CanopyLayout, k: number): { frame: CanopyFram
  * meet, one of the cells has nothing. Two sites that come closer than half the room their cells need go around
  * each other instead: each steps aside, across the line they approach on, always to the same side, so the way
  * around is as continuous as the way through was. Never closer is asked than the two are at an end they share,
- * so nothing moves at k = 0 or 1. A pinned site stays, and a region on its way in or out steps aside alone.
+ * so nothing moves at k = 0 or 1. A pinned site stays, and of two the one that is less there (a region on its
+ * way in or out) steps further.
  */
-function passApart(sites: Vec2[], from: Vec2[], to: Vec2[], ends: [RegionLayout | null, RegionLayout | null][], T: number[], bedRadius: number) {
+function passApart(sites: Vec2[], from: Vec2[], to: Vec2[], ends: [RegionLayout | null, RegionLayout | null][], T: number[], t: number, bedRadius: number) {
   const fixed = sites.map((_, i) => Math.hypot(from[i]![0], from[i]![1]) < 1e-9 && Math.hypot(to[i]![0], to[i]![1]) < 1e-9);
-  const passing = ends.map(([ra, rb]) => !ra || !rb);
+  // How much of a region is there: all of it, or as much as is left or has come of one on its way out or in.
+  const there = ends.map(([ra, rb]) => (ra && rb ? 1 : ra ? 1 - t : t));
   for (let i = 0; i < sites.length; i++) {
     for (let j = i + 1; j < sites.length; j++) {
       let min = 0.5 * (Math.sqrt(T[i]! / Math.PI) + Math.sqrt(T[j]! / Math.PI));
@@ -266,9 +268,9 @@ function passApart(sites: Vec2[], from: Vec2[], to: Vec2[], ends: [RegionLayout 
       const along = -n[1] * d[0] + n[0] * d[1];
       const aside = Math.sqrt(Math.max(0, min * min - along * along)) - across;
       if (aside <= 0) continue;
-      const stays = (k: number, other: number) => fixed[k]! || (!passing[k]! && passing[other]!);
-      const si = stays(i, j) ? 0 : stays(j, i) ? 1 : 0.5;
-      const sj = stays(j, i) ? 0 : stays(i, j) ? 1 : 0.5;
+      // The one that is less there steps further, so nothing is moved by a region that is all but gone.
+      const si = fixed[i] ? 0 : fixed[j] ? 1 : there[j]! / (there[i]! + there[j]!);
+      const sj = fixed[j] ? 0 : fixed[i] ? 1 : 1 - si;
       sites[i] = within([sites[i]![0] + n[0] * aside * si, sites[i]![1] + n[1] * aside * si], bedRadius);
       sites[j] = within([sites[j]![0] - n[0] * aside * sj, sites[j]![1] - n[1] * aside * sj], bedRadius);
     }
@@ -483,23 +485,38 @@ function subTufts(
  * Weight-only treemap steps with fixed sites: cells move toward their target areas. Changes `W` in place.
  * Usually a few steps; a cell still far off (squeezed out by its neighbours mid-morph) gets up to three times as many.
  */
-function fitWeights(B: Polygon, S: Vec2[], W: number[], T: number[], iterations = 8, capped: boolean | boolean[] = false): Polygon[] {
+function fitWeights(B: Polygon, S: Vec2[], W: number[], T: number[], iterations = 8, capped: boolean | number[] = false): Polygon[] {
   const R = W.map((w) => Math.sqrt(Math.max(w, 0)));
   // A radius no larger than the distance to the nearest other site keeps the site inside its own cell. With a
-  // list, a site that is not solid limits no solid one.
-  const limits = (i: number, j: number) => j !== i && (capped === true || (Array.isArray(capped) && (capped[j]! || !capped[i]!)));
-  const cap = S.map((s, i) => (capped ? S.reduce((m, o, j) => (limits(i, j) ? Math.min(m, Math.hypot(s[0] - o[0], s[1] - o[1])) : m), Infinity) : Infinity));
+  // list (how much of each cell is there, 0..1), a site is limited in full by those that are there as much as
+  // itself, and less and less by one that is less there: one that is all but gone limits nothing.
+  const there = Array.isArray(capped) ? capped : null;
+  const slack = (i: number, j: number) => (!there || there[j]! >= there[i]! ? 1 : there[i]! / there[j]!);
+  const cap = S.map((s, i) => (capped ? S.reduce((m, o, j) => (j === i || (there && there[j]! <= 0) ? m : Math.min(m, Math.hypot(s[0] - o[0], s[1] - o[1]) * slack(i, j))), Infinity) : Infinity));
   if (capped) {
     for (let i = 0; i < S.length; i++) {
       R[i] = Math.max(1e-6, Math.min(R[i]!, cap[i]!));
       W[i] = R[i]! * R[i]!;
     }
   }
+  // A cell on its way in or out ends as nothing between sites that stay. A radius that only shrinks never gets
+  // it there: next to small weights a cell keeps ground at weight zero. Its weight is moved by what the border
+  // has to travel instead (a border between two sites moves by dW / 2d), and may go below zero.
+  const passing = Array.isArray(capped) ? capped.map((x) => x < 1) : null;
+  const bed = passing ? Math.abs(polyArea(B)) : 0;
+  const near = passing ? S.map((s, i) => S.reduce((m, o, j) => (j === i ? m : Math.min(m, Math.hypot(s[0] - o[0], s[1] - o[1]))), Infinity)) : [];
   let cells = powerCells(B, S, W);
   for (let it = 0; it < iterations * 3; it++) {
     let worst = 0;
     for (let i = 0; i < S.length; i++) {
       const area = cells[i]!.length ? Math.abs(polyArea(cells[i]!)) : 0;
+      if (passing?.[i] && Number.isFinite(near[i]!)) {
+        // Measured against a small share of the bed: a cell that is meant to be nothing is never 1 % off.
+        worst = Math.max(worst, Math.abs(area - T[i]!) / Math.max(T[i]!, bed * 0.004));
+        const step = 1.6 * Math.max(near[i]!, 1e-3) * (Math.sqrt(T[i]! / Math.PI) - Math.sqrt(area / Math.PI));
+        W[i] = Math.min(W[i]! + step, cap[i]! * cap[i]!);
+        continue;
+      }
       worst = Math.max(worst, Math.abs(area - T[i]!) / T[i]!);
       const f = Math.min(1.2, Math.max(0.83, Math.sqrt(T[i]! / Math.max(area, T[i]! * 0.02))));
       R[i] = Math.max(1e-6, Math.min(R[i]! * f, cap[i]!));
