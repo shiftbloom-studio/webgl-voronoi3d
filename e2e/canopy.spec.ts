@@ -442,8 +442,6 @@ test("closing the lens gives back the overview it was opened from", async ({ pag
 });
 
 test("the frame on screen is the same object on every read while nothing moves, and a new one for a new layout", async ({ page }) => {
-  await page.goto("/?motion=0");
-  await page.waitForFunction(() => Boolean(window.__canopy?.layout));
   const same = () =>
     page.evaluate(() => {
       const w = window as unknown as { __frame?: unknown };
@@ -455,9 +453,6 @@ test("the frame on screen is the same object on every read while nothing moves, 
   const first = await same();
   expect(first.ids).toBe(first.layout);
   expect((await same()).kept).toBe(true);
-  await page.evaluate(() => window.__canopy!.setView({ zoom: 2 }, false));
-  expect((await same()).kept).toBe(true);
-  await page.evaluate(() => window.__canopy!.setView({ zoom: 1 }, false));
   const title = page.locator("b", { hasText: /^library$/ });
   const box = (await title.boundingBox())!;
   await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
@@ -466,6 +461,9 @@ test("the frame on screen is the same object on every read while nothing moves, 
   const opened = await same();
   expect(opened.kept).toBe(false);
   expect(opened.ids).toBe(opened.layout);
+  expect((await same()).kept).toBe(true);
+  // Moving the view is no new layout.
+  await page.evaluate(() => window.__canopy!.setView({ zoom: 2 }, false));
   expect((await same()).kept).toBe(true);
 });
 
