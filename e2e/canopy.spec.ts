@@ -441,6 +441,34 @@ test("closing the lens gives back the overview it was opened from", async ({ pag
   expect(await violations(page)).toEqual([]);
 });
 
+test("the frame on screen is the same object on every read while nothing moves, and a new one for a new layout", async ({ page }) => {
+  await page.goto("/?motion=0");
+  await page.waitForFunction(() => Boolean(window.__canopy?.layout));
+  const same = () =>
+    page.evaluate(() => {
+      const w = window as unknown as { __frame?: unknown };
+      const c = window.__canopy!;
+      const kept = c.frame === c.frame && c.frame === w.__frame;
+      w.__frame = c.frame;
+      return { kept, ids: c.frame!.regions.map((r) => r.id).join(" "), layout: c.layout!.regions.map((r) => r.id).join(" ") };
+    });
+  const first = await same();
+  expect(first.ids).toBe(first.layout);
+  expect((await same()).kept).toBe(true);
+  await page.evaluate(() => window.__canopy!.setView({ zoom: 2 }, false));
+  expect((await same()).kept).toBe(true);
+  await page.evaluate(() => window.__canopy!.setView({ zoom: 1 }, false));
+  const title = page.locator("b", { hasText: /^library$/ });
+  const box = (await title.boundingBox())!;
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await expect.poll(() => page.evaluate(() => window.__canopy!.layout?.focus)).toBe("library");
+  await page.waitForFunction(() => window.__canopy!.frame === window.__canopy!.frame);
+  const opened = await same();
+  expect(opened.kept).toBe(false);
+  expect(opened.ids).toBe(opened.layout);
+  expect((await same()).kept).toBe(true);
+});
+
 test("a long title on a region that holds little is cut short in the overview, and whole where its heart has room", async ({ page }) => {
   await page.goto("/?crowded=1&motion=0");
   await page.waitForFunction(() => Boolean(window.__canopy?.layout));
