@@ -109,6 +109,11 @@ export interface LayoutOptions {
   params?: Partial<Params>;
   /** Label of the group region that collects small regions when the viewport cannot hold every title. */
   more?: (count: number) => string;
+  /**
+   * Name of the quarter that takes a region's own nodes where the region has quarters with buildings but fewer
+   * than three quarters in all. Default: "other". A quarter the region already has under that name takes them.
+   */
+  rest?: string;
 }
 
 export interface LeafLayout {
@@ -184,7 +189,7 @@ export interface TuftLayout {
   leaves: LeafLayout[];
   /** Only on a quarter that carries buildings. */
   city?: CityLayout;
-  /** Set when the name is drawn on two lines (a long name on a quarter with buildings). `labelSize` is that of the lines. */
+  /** Set when the name is drawn on two lines (a long name in a region whose quarters carry buildings). `labelSize` is that of the lines. */
   labelLines?: string[];
 }
 

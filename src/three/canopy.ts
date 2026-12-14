@@ -352,7 +352,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     // The overview is laid out once for what it is made of. Closing the lens goes back to that layout, every
     // region where it was: laid out again from where the lens left the cells, it would be another overview.
     const plain = !focus && !hits && !areaBoost;
-    const made = [opts.regions, opts.nodes, screen.width, screen.height, screen.inset.top, screen.inset.right, screen.inset.bottom, screen.inset.left, measure, opts.params, strings.more];
+    const made = [opts.regions, opts.nodes, screen.width, screen.height, screen.inset.top, screen.inset.right, screen.inset.bottom, screen.inset.left, measure, opts.params, strings.more, strings.rest];
     if (plain && overview && overview.made.every((x, i) => x === made[i])) layout = overview.layout;
     else {
       layout = layoutCanopy({ regions, nodes: opts.nodes }, { width: screen.width, height: screen.height, inset: screen.inset }, measure, {
@@ -363,6 +363,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
         previous: before,
         params: opts.params,
         more: strings.more,
+        rest: strings.rest,
       });
       if (plain) overview = { layout, made };
     }

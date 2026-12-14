@@ -193,6 +193,7 @@ function group(
 export function layoutCanopy(input: { regions: RegionInput[]; nodes: NodeInput[] }, viewport: Viewport, measure: Measure, options: LayoutOptions = {}): CanopyLayout {
   const p = resolveParams(options.params);
   const more = options.more ?? ((n: number) => `${n} more`);
+  const rest = options.rest ?? "other";
   const bed = regularPolygon(72, p.bedRadius);
   const bedArea = Math.abs(polyArea(bed));
   const { top: prepared, nodesOf, nodeRegion, buildingsOf } = prepare(input.regions, input.nodes);
@@ -391,10 +392,19 @@ export function layoutCanopy(input: { regions: RegionInput[]; nodes: NodeInput[]
       const hasCity = t.children.some((c) => city(c.id).length > 0);
       if ((t.members || hasCity) && children.length < 3) {
         // A group always names its members (3.8), and quarters with buildings stay themselves: with fewer than
-        // three, unnamed tufts fill the ring. The region's own nodes go to the first of them.
+        // three, unnamed tufts fill the ring. The region's own nodes get a quarter with a name of its own (the
+        // last of these, or one the region already has under that name): a tuft full of leaves next to named
+        // quarters, and no name on it, read as a quarter whose name was missing.
         for (let k = children.length; k < 3; k++) children.push({ id: `${r.id}/~${k}`, label: "" });
         const own = local.get(r.id);
-        if (hasCity && own?.length) local.set(children.at(-1)!.id, own);
+        if (hasCity && own?.length) {
+          const named = children.find((c) => c.label === rest);
+          if (named) local.set(named.id, [...(local.get(named.id) ?? []), ...own]);
+          else {
+            children[children.length - 1] = { id: children.at(-1)!.id, label: rest };
+            local.set(children.at(-1)!.id, own);
+          }
+        }
       } else if (children.length < 3) {
         // Too few topics to surround a heart: the nodes are dealt into three unnamed tufts by rank, so every region has the same build.
         const all = [...(local.get(r.id) ?? []), ...children.flatMap((c) => local.get(c.id) ?? [])].sort((a, b) => (b.rank ?? 0) - (a.rank ?? 0) || byId(a, b));
@@ -432,7 +442,9 @@ export function layoutCanopy(input: { regions: RegionInput[]; nodes: NodeInput[]
       // has that much more room than at the overview zoom.
       const plazaZoom = focused ? Math.max(1, Math.min(LENS_ZOOM, lensFit(p, poly, circle.c) * LENS_REACH.city * 0.98)) : PLAZA_ZOOM;
       const childCounts = children.map((c) => (local.get(c.id)?.length ?? 0) + 2 + city(c.id).reduce((s, b) => s + CITY_NODE * (local.get(b.id)?.length ?? 0) + CITY_PLOT, 0));
-      const names = children.map((c) => (c.label && city(c.id).length ? wrapName(c.label, "topic", measure, p.maxTilt) : null));
+      // Next to quarters with buildings every name may take two lines: a plain topic with a long name would
+      // otherwise ask for a table as wide as its name, on ground the buildings need.
+      const names = children.map((c) => (c.label && hasCity ? wrapName(c.label, "topic", measure, p.maxTilt) : null));
       const labelSizes = children.map((c, k) => (names[k] ? names[k]!.size : c.label ? measure(c.label, "topic") : null));
       const tableNeed = labelSizes.map((m) => (m ? labelDisc(m.width, m.height, viewport, promised, p) * 1.05 : 0));
       const boost = children.map(() => 1);
@@ -484,7 +496,9 @@ export function layoutCanopy(input: { regions: RegionInput[]; nodes: NodeInput[]
         if (!blocks.length || cell.length < 3) {
           // A quarter squeezed to nothing has no table to build on: its buildings' nodes count as its own (and fail the build).
           const nodes = blocks.length ? [...(local.get(c.id) ?? []), ...blocks.flatMap((b) => local.get(b.id) ?? [])] : (local.get(c.id) ?? []);
-          return makeTuft(c.id, r.id, c.label, labelSizes[k]!, cell, tableNeed[k]!, promised, nodes, p);
+          const tuft = makeTuft(c.id, r.id, c.label, labelSizes[k]!, cell, tableNeed[k]!, promised, nodes, p);
+          if (names[k] && names[k]!.lines.length > 1) tuft.labelLines = names[k]!.lines;
+          return tuft;
         }
         const q = makeQuarter(
           c.id,
