@@ -261,6 +261,8 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
   let leaving: CanopyLayout["regions"] = [];
   /** The layout a running morph comes from: a title that is cut short there and whole where the morph goes starts short. */
   let comingFrom: CanopyLayout | null = null;
+  /** The frame the `frame` getter gives while nothing moves, kept for the layout it was made of. */
+  let restFrame: { layout: CanopyLayout; frame: CanopyFrame } | null = null;
 
   // ---------------------------------------------------------------- view
   const screen: Screen = { width: 1, height: 1, inset: opts.inset ?? { top: 0, right: 0, bottom: 0, left: 0 } };
@@ -1672,7 +1674,11 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
       return layout;
     },
     get frame() {
-      return morph && shown ? shown : layout ? frameOf(layout) : null;
+      if (morph && shown) return shown;
+      if (!layout) return null;
+      // Outside a morph the frame is that of the layout: made once per layout, not on every read.
+      if (restFrame?.layout !== layout) restFrame = { layout, frame: frameOf(layout) };
+      return restFrame.frame;
     },
     get rhizome() {
       return rhizome;
