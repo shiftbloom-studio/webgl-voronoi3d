@@ -440,3 +440,54 @@ test("closing the lens gives back the overview it was opened from", async ({ pag
   }
   expect(await violations(page)).toEqual([]);
 });
+
+test("a long title on a region that holds little is cut short in the overview, and whole where its heart has room", async ({ page }) => {
+  await page.goto("/?crowded=1&motion=0");
+  await page.waitForFunction(() => Boolean(window.__canopy?.layout));
+  const titles = () => page.evaluate(() => [...document.querySelectorAll<HTMLElement>("[aria-hidden=true] > div > b")].map((b) => b.textContent ?? ""));
+  const cut = await page.evaluate(() => window.__canopy!.layout!.regions.filter((r) => r.title).map((r) => ({ id: r.id, label: r.label, title: r.title! })));
+  // Which names are cut depends on the fonts of the machine; several of this grove's are twenty letters long.
+  expect(cut.length).toBeGreaterThan(2);
+  for (const r of cut) {
+    expect(r.title.endsWith("…")).toBe(true);
+    expect(r.label.startsWith(r.title.slice(0, -1))).toBe(true);
+  }
+  // A heart that has room for the whole name as the view is now shows it; the others show the short one.
+  const shown = await titles();
+  const short = cut.filter((r) => !shown.includes(r.label));
+  expect(short.length).toBeGreaterThan(1);
+  for (const r of short) expect(shown).toContain(r.title);
+  expect(await violations(page)).toEqual([]);
+
+  // Zoomed in, every heart is four times as wide on screen and holds the whole name.
+  await page.evaluate(() => window.__canopy!.setView({ zoom: 4 }, false));
+  const missing = async (want: (r: (typeof cut)[number]) => string, of = cut) => {
+    const now = await titles();
+    return of.filter((r) => !now.includes(want(r))).map((r) => r.id);
+  };
+  await expect.poll(() => missing((r) => r.label)).toEqual([]);
+  for (const text of await titles()) expect(text.endsWith("…")).toBe(false);
+  // And each sits inside its own heart: no two titles touch.
+  const rects = await page.evaluate(() =>
+    [...document.querySelectorAll<HTMLElement>("[aria-hidden=true] > div")]
+      .filter((el) => getComputedStyle(el).opacity !== "0" && el.textContent && el.getBoundingClientRect().width > 0)
+      .map((el) => el.getBoundingClientRect())
+      .map((r): [number, number, number, number] => [r.left, r.top, r.right, r.bottom]),
+  );
+  for (let i = 0; i < rects.length; i++)
+    for (let j = i + 1; j < rects.length; j++) {
+      const [a, b] = [rects[i]!, rects[j]!];
+      expect(a[0] < b[2] - 0.5 && b[0] < a[2] - 0.5 && a[1] < b[3] - 0.5 && b[1] < a[3] - 0.5).toBe(false);
+    }
+
+  // Back at the overview the names are short again.
+  await page.evaluate(() => window.__canopy!.setView({ zoom: 1 }, false));
+  await expect.poll(() => missing((r) => r.title, short)).toEqual([]);
+
+  // In the lens the opened region has its whole name at once; the others keep the short one.
+  const first = short[0]!;
+  await page.goto(`/?crowded=1&motion=0&focus=${first.id}`);
+  await page.waitForFunction((id) => window.__canopy?.layout?.focus === id, first.id);
+  expect(await titles()).toContain(first.label);
+  expect(await violations(page)).toEqual([]);
+});
