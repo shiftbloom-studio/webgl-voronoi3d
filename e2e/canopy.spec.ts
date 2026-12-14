@@ -319,16 +319,19 @@ test("a lens that folds regions into the group opens and closes in one movement"
         const frame = window.__canopy!.frame!;
         const regions: Record<string, [number, number, number]> = {};
         for (const r of frame.regions) {
+          // The centre of the area. The mean of the corners moves when a cell gets a corner or loses one, which
+          // every neighbour of a region that folds does on the last frames, without the cell going anywhere.
           let area = 0;
           let x = 0;
           let y = 0;
           r.poly.forEach((p, i) => {
             const q = r.poly[(i + 1) % r.poly.length]!;
-            area += (p[0] * q[1] - q[0] * p[1]) / 2;
-            x += p[0] / r.poly.length;
-            y += p[1] / r.poly.length;
+            const cross = p[0] * q[1] - q[0] * p[1];
+            area += cross / 2;
+            x += (p[0] + q[0]) * cross;
+            y += (p[1] + q[1]) * cross;
           });
-          regions[r.id] = [Math.abs(area) / bed, x, y];
+          regions[r.id] = area ? [Math.abs(area) / bed, x / (6 * area), y / (6 * area)] : [0, r.poly[0]?.[0] ?? 0, r.poly[0]?.[1] ?? 0];
         }
         out.push({ k: frame.k, violations: window.__canopy!.checkGuarantees().length, regions });
       };
