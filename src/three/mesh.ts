@@ -270,21 +270,23 @@ export interface GroundBuffers {
   trunks: THREE.InstancedMesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
 }
 
+type Stick = [from: THREE.Vector3, to: THREE.Vector3, radius: number, region: string];
+
 /** Trunk sticks of a frame: one from the ground to a fork per region, one from the fork to each tuft and the heart. */
-function sticksOf(frame: CanopyFrame, p: Params): [THREE.Vector3, THREE.Vector3, number][] {
+function sticksOf(frame: CanopyFrame, p: Params): Stick[] {
   const groundY = -p.trunk;
-  const sticks: [THREE.Vector3, THREE.Vector3, number][] = [];
+  const sticks: Stick[] = [];
   const tuftById = new Map(frame.tufts.map((t) => [t.id, t]));
   for (const r of frame.regions) {
     const c = incircle(r.poly).c;
     const base = new THREE.Vector3(c[0], groundY, c[1]);
     const fork = new THREE.Vector3(c[0], groundY + p.trunk * 0.5, c[1]);
-    sticks.push([base, fork, 0.95]);
+    sticks.push([base, fork, 0.95, r.id]);
     for (const id of r.tufts) {
       const t = tuftById.get(id);
-      if (t) sticks.push([fork, new THREE.Vector3(t.crown.c[0], -p.skirt, t.crown.c[1]), 0.4]);
+      if (t) sticks.push([fork, new THREE.Vector3(t.crown.c[0], -p.skirt, t.crown.c[1]), 0.4, r.id]);
     }
-    sticks.push([fork, new THREE.Vector3(r.heart.c[0], -p.skirt, r.heart.c[1]), 0.4]);
+    sticks.push([fork, new THREE.Vector3(r.heart.c[0], -p.skirt, r.heart.c[1]), 0.4, r.id]);
   }
   return sticks;
 }
@@ -297,7 +299,9 @@ export function groundBuffers(frame: CanopyFrame, p: Params, theme: Theme, capac
   ground.position.y = -p.trunk;
   group.add(ground);
   const sticks = sticksOf(frame, p);
-  const trunks = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.75, 1, 1, 7, 1, true), new THREE.MeshBasicMaterial({ color: theme.trunk }), Math.max(1, sticks.length, capacity));
+  // The material is white and every stick carries its own colour, so the trunks of single regions can step back.
+  const trunks = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.75, 1, 1, 7, 1, true), new THREE.MeshBasicMaterial({ color: "#ffffff" }), Math.max(1, sticks.length, capacity));
+  trunks.userData.color = new THREE.Color(theme.trunk);
   trunks.frustumCulled = false;
   group.add(trunks);
   placeSticks(trunks, sticks);
@@ -309,7 +313,19 @@ export function placeTrunks(trunks: GroundBuffers["trunks"], frame: CanopyFrame,
   placeSticks(trunks, sticksOf(frame, p));
 }
 
-function placeSticks(trunks: GroundBuffers["trunks"], sticks: [THREE.Vector3, THREE.Vector3, number][]) {
+/**
+ * In the lens the trunks and branches of the other regions step back: `amount` (0..1) of the way to `quiet`.
+ * With no region, or an amount of 0, every stick has the trunk colour.
+ */
+export function tintTrunks(trunks: GroundBuffers["trunks"], region: string | null, amount: number, quiet: string): void {
+  const base = trunks.userData.color as THREE.Color;
+  const away = base.clone().lerp(new THREE.Color(quiet), region ? Math.min(1, Math.max(0, amount)) : 0);
+  const regions = (trunks.userData.regions ?? []) as string[];
+  for (let i = 0; i < trunks.count; i++) trunks.setColorAt(i, region && regions[i] !== region ? away : base);
+  if (trunks.instanceColor) trunks.instanceColor.needsUpdate = true;
+}
+
+function placeSticks(trunks: GroundBuffers["trunks"], sticks: Stick[]) {
   const m = new THREE.Matrix4();
   const q = new THREE.Quaternion();
   const yAxis = new THREE.Vector3(0, 1, 0);
@@ -321,9 +337,12 @@ function placeSticks(trunks: GroundBuffers["trunks"], sticks: [THREE.Vector3, TH
     q.setFromUnitVectors(yAxis, dir.normalize());
     m.compose(a.clone().add(b).multiplyScalar(0.5), q, new THREE.Vector3(r, len, r));
     trunks.setMatrixAt(i, m);
+    trunks.setColorAt(i, trunks.userData.color as THREE.Color);
   }
   trunks.count = n;
+  trunks.userData.regions = sticks.slice(0, n).map((x) => x[3]);
   trunks.instanceMatrix.needsUpdate = true;
+  if (trunks.instanceColor) trunks.instanceColor.needsUpdate = true;
 }
 
 export function disposeObject(o: THREE.Object3D): void {

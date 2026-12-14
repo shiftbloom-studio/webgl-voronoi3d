@@ -25,6 +25,7 @@ import {
   leafBuffers,
   placeTrunks,
   routeBuffers,
+  tintTrunks,
   underBuffers,
 } from "./mesh.js";
 import { DEFAULT_STRINGS, type Strings, type Theme, canvasMeasure, resolveTheme } from "./theme.js";
@@ -95,8 +96,9 @@ export interface Canopy {
 
 const TAU_MS = 120;
 const DIM = 0.78;
-/** The lens: opacity of the other regions' veil, and how far the camera may move in on the focused region. */
+/** The lens: opacity of the other regions' veil, and how far their trunks and branches go toward the colour of the ground. */
 const VEIL = 0.4;
+const QUIET = 0.82;
 
 export function createCanopy(container: HTMLElement, initial: CanopyOptions): Canopy {
   let opts: CanopyOptions = { ...initial };
@@ -209,6 +211,9 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
   let lensNodes: Set<string> | null = null;
   let lensHubs: Set<string> | null = null;
   let lensList: { el: HTMLDivElement; items: HTMLDivElement[] } | null = null;
+  /** How far the veil has come over the other regions, 0..1: it settles in when the lens has opened, it does not cut in. */
+  let veil = 0;
+  let veilTarget = 0;
   /** The tilt the view had when the lens opened, to go back to when it closes. */
   let tiltBeforeLens: number | null = null;
   // Time dial (6.4): nodes newer than the cut are not drawn; nothing moves while scrubbing.
@@ -295,8 +300,12 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
       applyDepth();
     }
     if (morph) morphStep(now);
+    if (veil !== veilTarget) {
+      veil = settle(veil, veilTarget);
+      applyDepth();
+    }
     draw();
-    const moving = view.azimuth !== target.azimuth || view.tilt !== target.tilt || view.zoom !== target.zoom || view.center[0] !== target.center[0] || view.center[1] !== target.center[1];
+    const moving = veil !== veilTarget || view.azimuth !== target.azimuth || view.tilt !== target.tilt || view.zoom !== target.zoom || view.center[0] !== target.center[0] || view.center[1] !== target.center[1];
     if (moving || morph || depth !== depthTarget) schedule();
     else last = 0;
   }
@@ -413,6 +422,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
       endMorph();
       if (crowns) crownBuffers(frameOf(layout), layout.params, theme, crowns);
       if (ground) placeTrunks(ground.trunks, frameOf(layout), layout.params);
+      applyDepth();
       paintLeaves();
       return;
     }
@@ -513,6 +523,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     lensHubs = null;
     lensList?.el.remove();
     lensList = null;
+    veil = veilTarget = 0;
   }
 
   function buildLens() {
@@ -529,6 +540,8 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
       theme,
     );
     world.add(lensCrown.mesh, lensCrown.lines);
+    veilTarget = 1;
+    if (reduced()) veil = 1;
     lensNodes = new Set(leavesIn(r.id).map((l) => l.node));
     // Roots: this region's runners, from its trunk base along the corridors to every hub it shares, drawn in full.
     const mineRunners = (rhizome?.runners ?? []).filter((x) => x.region === r.id);
@@ -940,11 +953,15 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
       m.depthWrite = !m.transparent;
       m.needsUpdate = true;
     };
+    // In the lens the whole canopy is the veil; the focused region is drawn again, solid, over its own part of it.
+    // Under the veil the trunks and branches of the other regions step back too: through it they were a thicket
+    // of dark lines around the one region that is open.
+    const veiled = lensCrown ? 1 - (1 - VEIL) * veil : 1;
     if (crowns) {
-      // In the lens the whole canopy is the veil; the focused region is drawn again, solid, over its own part of it.
-      fade(crowns.mesh.material, lensCrown ? VEIL : 1);
-      crowns.lines.material.opacity = (0.16 * (1 - d) + 0.03 * d) * (lensCrown ? VEIL : 1);
+      fade(crowns.mesh.material, veiled);
+      crowns.lines.material.opacity = (0.16 * (1 - d) + 0.03 * d) * veiled;
     }
+    if (ground) tintTrunks(ground.trunks, lensCrown ? focus : null, QUIET * veil, theme.ground);
     if (lensCrown) {
       fade(lensCrown.mesh.material);
       lensCrown.lines.material.opacity = 0.16 * (1 - d) + 0.03 * d;
