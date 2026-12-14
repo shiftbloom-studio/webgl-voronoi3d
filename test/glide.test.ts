@@ -5,7 +5,7 @@
 
 import { describe, expect, it } from "vitest";
 import { type CanopyFrame, type CanopyLayout, type Polygon, type Viewport, checkFrame, frameOf, interpolateLayout, layoutAt, layoutCanopy, polyArea, polyCentroid } from "../src/index.js";
-import { LAPTOP, SCOPES, memory } from "./fixtures/crowded.js";
+import { DESKTOP, LAPTOP, SCOPES, memory } from "./fixtures/crowded.js";
 import { grove, measure } from "./fixtures/grove.js";
 
 const STEPS = 60;
@@ -245,5 +245,37 @@ describe("in a crowded grove", () => {
     expect(worst.region, worst.at).toBeLessThan(AREA);
     expect(worst.move).toBeLessThan(MOVE);
     for (const [i, frame] of frames.entries()) if (i % 3 === 0) expect(kinds(checkFrame(frame, next)), `frame ${i}`).toEqual({});
+  });
+});
+
+describe("a crowded grove with three times the notes, on a wide desktop", () => {
+  // The case whose frames took up to 50 ms: cells that come and go next to cells that cannot get their room.
+  const data = memory(SCOPES.map(([name, count]): [string, number] => [name, count * 3]));
+  const overview = layoutCanopy(data, DESKTOP, measure);
+  const lens = layoutCanopy(data, DESKTOP, measure, { focus: "cobalt", previous: overview });
+  const finite = (frame: CanopyFrame) => frame.regions.every((r) => r.poly.every(([x, y]) => Number.isFinite(x) && Number.isFinite(y)) && Number.isFinite(r.heart.r));
+
+  it("opens and closes in one movement, through valid frames, the same each time", () => {
+    const bed = Math.abs(polyArea(lens.bed));
+    for (const [a, b] of [
+      [overview, lens],
+      [lens, overview],
+    ] as const) {
+      const frames = framesOf(a, b);
+      expect(JSON.stringify(interpolateLayout(a, b, 0))).toBe(JSON.stringify(frameOf(a)));
+      expect(JSON.stringify(interpolateLayout(a, b, 1))).toBe(JSON.stringify(frameOf(b, 1)));
+      const worst = steps(frames, b);
+      expect(worst.region, worst.at).toBeLessThan(AREA);
+      for (const [i, frame] of frames.entries()) {
+        expect(finite(frame), `frame ${i}`).toBe(true);
+        // No region takes the bed: none holds more than three times what it has at its larger end.
+        for (const r of frame.regions) {
+          const ends = [a, b].map((l) => l.regions.find((x) => x.id === r.id)).map((x) => (x ? Math.abs(polyArea(x.cell)) : 0));
+          expect(Math.abs(polyArea(r.poly)) / bed, `${r.id} at frame ${i}`).toBeLessThanOrEqual((3 * Math.max(...ends)) / bed);
+        }
+        if (i % 3 === 0) expect(kinds(checkFrame(frame, b)), `frame ${i}`).toEqual({});
+      }
+      expect(JSON.stringify(interpolateLayout(a, b, 0.5))).toBe(JSON.stringify(frames[STEPS / 2]));
+    }
   });
 });
