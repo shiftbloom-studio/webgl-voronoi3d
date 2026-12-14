@@ -6,7 +6,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { type CanopyLayout, type NodeInput, type RegionInput, type Viewport, checkFrame, checkGuarantees, interpolateLayout, layoutCanopy, polyArea } from "../src/index.js";
-import { DESKTOP, SCOPES, memory } from "./fixtures/crowded.js";
+import { DESKTOP, LAPTOP, SCOPES, memory } from "./fixtures/crowded.js";
 import { grove, measure } from "./fixtures/grove.js";
 
 /**
@@ -106,10 +106,14 @@ describe("lens in a crowded grove", () => {
   });
 
   it("the group region opens too, and names every region folded into it", () => {
-    const lens = layoutCanopy(data, DESKTOP, measure, { focus: "cobalt", previous: overview });
+    // On a laptop the overview has a group of its own. (On the wide desktop every region is drawn, and a group
+    // that only a lens makes is not there to be opened.)
+    const start = layoutCanopy(data, LAPTOP, measure);
+    expect(start.regions.find((r) => r.members)?.members?.length).toBeGreaterThan(4);
+    const lens = layoutCanopy(data, LAPTOP, measure, { focus: "cobalt", previous: start });
     const group = lens.regions.find((r) => r.members)!;
     expect(group).toBeDefined();
-    const onGroup = layoutCanopy(data, DESKTOP, measure, { focus: group.id, previous: lens });
+    const onGroup = layoutCanopy(data, LAPTOP, measure, { focus: group.id, previous: lens });
     const opened = onGroup.regions.find((r) => r.id === group.id)!;
     expect(opened).toBeDefined();
     expect(shareOf(onGroup, group.id)).toBeGreaterThan(shareOf(lens, group.id));
@@ -329,6 +333,8 @@ describe("lens in a crowded grove with buildings", () => {
       ["a-very-long-name-for-a-shed", 2],
       ["greenhouse-and-cold-frames", 3],
     ]);
+    // Their captions are as long as their names: a title that is cut short in the overview still asks for this room.
+    built.regions = built.regions.map((r) => (r.id.length > 20 ? { ...r, caption: "what is kept in here, and where" } : r));
     const sheds: RegionInput[] = ["garden", "kitchen"].flatMap((name) => ["beds", "tools"].map((b) => ({ id: `${name}/0/${b}`, parent: `${name}/0`, label: b })));
     let k = 0;
     const city = { regions: [...built.regions, ...sheds], nodes: built.nodes.map((n) => (n.region.endsWith("/0") && k++ % 2 ? { ...n, region: `${n.region}/${k % 4 < 2 ? "beds" : "tools"}` } : n)) };
