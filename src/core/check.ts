@@ -238,13 +238,24 @@ function crownChecks(tufts: readonly TuftLike[], basis: Basis, view: CheckView, 
 
 function leafChecks(layout: CanopyLayout, basis: Basis, zoom: number, px: (x: number, y: number, z: number) => Vec2, view: CheckView, out: Violation[]) {
   // Leaves: inside their own cell on screen, never on top of each other.
-  const shapes: { scr: Polygon; c: Vec2; id: string }[] = [];
+  const shapes: { scr: Polygon; c: Vec2; id: string; box: [number, number, number, number] }[] = [];
+  const boxOf = (P: Polygon): [number, number, number, number] => {
+    const box: [number, number, number, number] = [Infinity, Infinity, -Infinity, -Infinity];
+    for (const q of P) {
+      box[0] = Math.min(box[0], q[0]);
+      box[1] = Math.min(box[1], q[1]);
+      box[2] = Math.max(box[2], q[0]);
+      box[3] = Math.max(box[3], q[1]);
+    }
+    return box;
+  };
+  const add = (scr: Polygon, c: Vec2, id: string) => shapes.push({ scr, c, id, box: boxOf(scr) });
   let maxLeaf = 0;
   for (const t of layout.tufts) {
     for (const lf of t.leaves) {
       const ring = leafRing(t, lf);
       if (ring.some((q) => !contains(t.poly, dropToPlane(basis, q[0], q[1], q[2]), 1e-6))) out.push({ kind: "leafEscapes", id: lf.node, view });
-      shapes.push({ scr: ccw(ring.map((q) => px(q[0], q[1], q[2]))), c: px(lf.p[0], lf.y, lf.p[1]), id: lf.node });
+      add(ccw(ring.map((q) => px(q[0], q[1], q[2]))), px(lf.p[0], lf.y, lf.p[1]), lf.node);
       maxLeaf = Math.max(maxLeaf, lf.a, lf.b);
     }
   }
@@ -253,7 +264,7 @@ function leafChecks(layout: CanopyLayout, basis: Basis, zoom: number, px: (x: nu
     for (const lf of b.leaves) {
       const ring = leafRing(b, lf);
       if (ring.some((q) => !contains(b.poly, dropToPlane(basis, q[0], q[1] - b.base, q[2]), 1e-6))) out.push({ kind: "leafEscapes", id: lf.node, view });
-      shapes.push({ scr: ccw(ring.map((q) => px(q[0], q[1], q[2]))), c: px(lf.p[0], lf.y, lf.p[1]), id: lf.node });
+      add(ccw(ring.map((q) => px(q[0], q[1], q[2]))), px(lf.p[0], lf.y, lf.p[1]), lf.node);
       maxLeaf = Math.max(maxLeaf, lf.a, lf.b);
     }
   }
@@ -272,6 +283,9 @@ function leafChecks(layout: CanopyLayout, basis: Basis, zoom: number, px: (x: nu
       for (let dy = -1; dy <= 1; dy++) {
         for (const j of grid.get(`${gx + dx},${gy + dy}`) ?? []) {
           if (j <= i) continue;
+          // Leaves whose boxes on screen are apart share no area: most pairs in a grid cell end here.
+          const [u, v] = [s.box, shapes[j]!.box];
+          if (u[0] >= v[2] || v[0] >= u[2] || u[1] >= v[3] || v[1] >= u[3]) continue;
           if (intersectionArea(s.scr, shapes[j]!.scr) > 1e-4) out.push({ kind: "leafOverlap", id: `${s.id}|${shapes[j]!.id}`, view });
         }
       }

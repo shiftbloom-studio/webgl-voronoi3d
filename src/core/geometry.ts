@@ -93,8 +93,17 @@ export function insetPoly(P: readonly Vec2[], t: number, edges: readonly Edge[] 
 
 /** Distance from p to the boundary of P (negative outside). */
 export function insetOf(P: readonly Vec2[], p: Vec2): number {
+  // The same edges and normals as polyEdges, without making them: the checks ask this for every leaf corner in every view.
   let m = Infinity;
-  for (const e of polyEdges(P)) m = Math.min(m, e.nx * (p[0] - e.a[0]) + e.ny * (p[1] - e.a[1]));
+  for (let i = 0, n = P.length; i < n; i++) {
+    const a = P[i]!;
+    const b = P[(i + 1) % n]!;
+    const dx = b[0] - a[0];
+    const dy = b[1] - a[1];
+    const len = Math.hypot(dx, dy);
+    if (len < 1e-9) continue;
+    m = Math.min(m, (-dy / len) * (p[0] - a[0]) + (dx / len) * (p[1] - a[1]));
+  }
   return m;
 }
 
