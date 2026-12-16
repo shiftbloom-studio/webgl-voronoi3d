@@ -1698,6 +1698,8 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
         regionNeighbourMap = null;
         relayout(animate);
       } else if (repaint) {
+        // New links in the same call: their routes are drawn before the leaves are painted.
+        if (needBuild) buildRoutes();
         recolour(prev.nodes);
       } else if (needBuild) {
         buildRoutes();
