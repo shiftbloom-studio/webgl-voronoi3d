@@ -33,6 +33,12 @@ export interface NodeInput {
   shape?: "leaf" | "diamond" | "seed";
   /** CSS colour; default theme leaf colour. */
   color?: string;
+  /**
+   * CSS colour of a rim around the leaf: a mark for nodes that need a look (changed, disputed, new). The rim is
+   * the leaf's own outline and the leaf is drawn smaller inside it, so a marked leaf takes no more room than a
+   * plain one and every guarantee holds as before.
+   */
+  rim?: string;
   /** Any monotonic number (ms); used by the time dial. */
   t?: number;
   state?: "normal" | "muted" | "fallen";

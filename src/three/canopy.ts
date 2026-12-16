@@ -27,6 +27,9 @@ import {
   routeBuffers,
   tintTrunks,
   underBuffers,
+  RIM_INNER,
+  RIM_LIFT,
+  samePlaces,
 } from "./mesh.js";
 import { DEFAULT_STRINGS, type Strings, type Theme, canvasMeasure, resolveTheme } from "./theme.js";
 import { DEFAULT_VIEW, type Projection, type Screen, type View, clampView, lensZoom, projection, safeRect, toPlan, toScreen, viewOn, zoomAt } from "./view.js";
@@ -391,6 +394,33 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
       endMorph();
       build();
     }
+  }
+
+  /**
+   * Takes new nodes that sit where the old ones sat (`samePlaces`) without laying anything out. The overview
+   * that was made for the old nodes stays the overview of the new ones.
+   */
+  function recolour(old: NodeInput[]) {
+    const rimmed = (list: NodeInput[]) => list.map((n) => (n.rim ? "1" : "0")).join("");
+    nodes = new Map(opts.nodes.map((n) => [n.id, n]));
+    if (overview && overview.made[1] === old) overview.made[1] = opts.nodes;
+    // A leaf that gains or loses its rim needs another set of instances: the leaves are built again, on the same layout.
+    if (rimmed(old) !== rimmed(opts.nodes)) {
+      if (morph) relayout();
+      else build();
+      return;
+    }
+    for (const set of [leaves, morph?.old]) {
+      if (!set) continue;
+      for (const ref of set.refs.values()) {
+        const n = nodes.get(ref.node.id);
+        if (!n) continue;
+        ref.node = n;
+        ref.color.set(n.color ?? theme.leaf);
+        if (ref.rim && n.rim) ref.rim.color.set(n.rim);
+      }
+    }
+    paintLeaves();
   }
 
   function startMorph(from: CanopyLayout, to: CanopyLayout) {
@@ -975,7 +1005,16 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
       const hit = hl && lit && ref.leaf.a > 0 && ref.leaf.a < usual ? Math.min(3, usual / ref.leaf.a) : 1;
       // Scaled about the leaf centre (the origin of its own frame); a hovered leaf grows 1.3x.
       const k = grown(ref.node) ? scaleOf(ref) * hit * (hover?.type === "node" && hover.id === ref.node.id ? 1.3 : 1) : 0;
-      if (k === 1) mesh.setMatrixAt(ref.index, ref.base);
+      if (ref.rim) {
+        // The rim is the leaf at its full size; the leaf sits inside it, smaller and a little above.
+        const rim = set.meshes[ref.rim.mesh]!;
+        c.copy(ref.rim.color);
+        if (!lit) c.lerp(ref.tone, DIM);
+        rim.setColorAt(ref.rim.index, c);
+        rim.setMatrixAt(ref.rim.index, k === 1 ? ref.base : m.multiplyMatrices(ref.base, size.makeScale(k, k, k)));
+        size.makeScale(k * RIM_INNER, k * RIM_INNER, k).setPosition(0, 0, RIM_LIFT);
+        mesh.setMatrixAt(ref.index, m.multiplyMatrices(ref.base, size));
+      } else if (k === 1) mesh.setMatrixAt(ref.index, ref.base);
       else mesh.setMatrixAt(ref.index, m.multiplyMatrices(ref.base, size.makeScale(k, k, k)));
     }
     for (const mesh of Object.values(set.meshes)) {
@@ -1618,7 +1657,9 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
         measure = next.measure;
         needLayout = true;
       }
-      if ((next.regions && next.regions !== prev.regions) || (next.nodes && next.nodes !== prev.nodes) || (next.params && JSON.stringify(next.params) !== JSON.stringify(prev.params)))
+      // Nodes that only changed colour or rim keep the layout: the leaves are painted again where they are.
+      const repaint = Boolean(next.nodes && next.nodes !== prev.nodes && (!next.regions || next.regions === prev.regions) && samePlaces(prev.nodes, next.nodes));
+      if ((next.regions && next.regions !== prev.regions) || (next.nodes && next.nodes !== prev.nodes && !repaint) || (next.params && JSON.stringify(next.params) !== JSON.stringify(prev.params)))
         needLayout = true;
       if (next.links && next.links !== prev.links) {
         neighbours = linkNeighbours(opts.links ?? []);
@@ -1656,6 +1697,8 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
       if (needLayout) {
         regionNeighbourMap = null;
         relayout(animate);
+      } else if (repaint) {
+        recolour(prev.nodes);
       } else if (needBuild) {
         buildRoutes();
         paintLeaves();
