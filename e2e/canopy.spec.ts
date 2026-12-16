@@ -90,22 +90,23 @@ test("an equal search passed again keeps the view", async ({ page }) => {
 });
 
 test("the lens morphs, and nothing hides anything on any frame of it", async ({ page }, info) => {
+  // The test holds the page's clock, so the morph has the same frames on every machine. Left to the wall clock, a
+  // check between two frames takes longer than a frame does, and a slow machine draws two or three frames of it.
+  await page.clock.install();
   await page.goto("/");
   await page.waitForFunction(() => Boolean(window.__canopy?.layout));
+  await page.clock.pauseAt(Date.now() + 60_000);
   const title = page.locator("b", { hasText: /^library$/ });
   const box = (await title.boundingBox())!;
   await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-  // Sample the frames on screen while the canopy moves (the handle checks the current frame mid-morph).
-  const samples = await page.evaluate(async () => {
-    const out: { t: number; violations: number }[] = [];
-    const t0 = performance.now();
-    while (performance.now() - t0 < 900) {
-      await new Promise((r) => requestAnimationFrame(r));
-      out.push({ t: performance.now() - t0, violations: window.__canopy!.checkGuarantees().length });
-    }
-    return out;
-  });
-  expect(samples.length).toBeGreaterThan(3);
+  // One frame every 80 ms of the morph (the handle checks the frame on screen mid-morph), until it has ended.
+  const samples: { k: number; violations: number }[] = [];
+  for (let step = 0; step < 12; step++) {
+    await page.clock.fastForward(80);
+    samples.push(await page.evaluate(() => ({ k: window.__canopy!.frame!.k, violations: window.__canopy!.checkGuarantees().length })));
+  }
+  expect(samples.filter((s) => s.k > 0 && s.k < 1).length, "frames of the morph").toBeGreaterThan(3);
+  expect(samples.at(-1)!.k, "the morph has ended").toBe(0);
   expect(samples.filter((s) => s.violations > 0)).toEqual([]);
   await expect.poll(() => page.evaluate(() => window.__canopy!.layout?.focus)).toBe("library");
   await info.attach("lens after morph", { body: await page.screenshot(), contentType: "image/png" });
