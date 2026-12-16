@@ -180,6 +180,23 @@ export interface LeafRef {
   base: THREE.Matrix4;
   color: THREE.Color;
   tone: THREE.Color;
+  /** Set when the node has a rim: the instance that draws it, in the mesh `rim:<mesh>`. */
+  rim?: { mesh: string; index: number; color: THREE.Color };
+}
+
+/** A leaf inside its rim is drawn at this share of its size, lifted this far off the rim along the face normal. */
+export const RIM_INNER = 0.6;
+export const RIM_LIFT = 0.03;
+
+/** True when two node lists differ at most in colour and rim: same nodes, in the same order, each where it was. */
+export function samePlaces(a: NodeInput[], b: NodeInput[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i]!;
+    const y = b[i]!;
+    if (x.id !== y.id || x.region !== y.region || x.label !== y.label || x.rank !== y.rank || x.shape !== y.shape || x.t !== y.t || (x.state ?? "normal") !== (y.state ?? "normal")) return false;
+  }
+  return true;
 }
 
 export interface LeafBuffers {
@@ -244,20 +261,30 @@ export function leafBuffers(layout: CanopyLayout, nodes: Map<string, NodeInput>,
         color: new THREE.Color(node.color ?? theme.leaf),
         tone: regionTone.get(t.region) ?? new THREE.Color(theme.tones[0]),
       };
+      if (node.rim) {
+        const rims = groups.get(`rim:${key}`) ?? groups.set(`rim:${key}`, []).get(`rim:${key}`)!;
+        ref.rim = { mesh: `rim:${key}`, index: rims.length, color: new THREE.Color(node.rim) };
+        rims.push(ref);
+      }
       list.push(ref);
       refs.set(lf.node, ref);
     }
   }
   const meshes: LeafBuffers["meshes"] = {};
-  for (const key of ["leaf", "diamond", "seed", "fallen:leaf", "fallen:diamond", "fallen:seed"]) {
+  const keys = ["leaf", "diamond", "seed", "fallen:leaf", "fallen:diamond", "fallen:seed"];
+  // Rims first: a leaf is drawn after its rim and a little above it.
+  for (const key of [...keys.map((k) => `rim:${k}`), ...keys]) {
     const list = groups.get(key) ?? [];
-    const shape = key.replace("fallen:", "") as LeafShape;
+    const rim = key.startsWith("rim:");
+    if (rim && list.length === 0) continue;
+    const of = key.replace("rim:", "");
+    const shape = of.replace("fallen:", "") as LeafShape;
     // Every geometry is used by a canopy mesh; ground meshes share it, so disposing twice is harmless.
-    const mesh = new THREE.InstancedMesh(geometry[shape], key === shape ? material : litter, Math.max(1, list.length));
+    const mesh = new THREE.InstancedMesh(geometry[shape], of === shape ? material : litter, Math.max(1, list.length));
     mesh.count = list.length;
     for (const r of list) {
-      mesh.setMatrixAt(r.index, r.base);
-      mesh.setColorAt(r.index, r.color);
+      mesh.setMatrixAt(rim ? r.rim!.index : r.index, r.base);
+      mesh.setColorAt(rim ? r.rim!.index : r.index, rim ? r.rim!.color : r.color);
     }
     mesh.frustumCulled = false;
     meshes[key] = mesh;
