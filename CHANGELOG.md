@@ -1,5 +1,15 @@
 # @shiftbloom-studio/webgl-voronoi3d
 
+## 0.4.0
+
+### Minor Changes
+
+- 659a36b: Nodes take a `rim`: a CSS colour for a rim around the leaf, as a mark for nodes that need a look. The rim is the leaf's own outline and the leaf sits smaller inside it, so a marked leaf takes no more room and the guarantees hold as before. Passing nodes that differ from the last ones only in `color` or `rim` no longer lays the grove out again: the leaves are painted where they are, and the overview stays the one that closing the lens goes back to.
+
+### Patch Changes
+
+- 1a9213d: Hub names in the lens no longer lie over another name: a hub name that loses its spot goes at once instead of fading where the view left it, and topic names on plain tufts are in the way of hub names like every other name. `checkGuarantees` takes about a third less time on a grove with buildings.
+
 ## 0.3.0
 
 ### Minor Changes
