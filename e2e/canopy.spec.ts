@@ -208,30 +208,34 @@ test("selecting a fallen leaf takes the view below ground, where it lies", async
 });
 
 test("a second lens mid-morph hands over the moving canopy, and nothing hides anything on any frame", async ({ page }) => {
+  // The test holds the page's clock, so the second click comes at the same point of the first morph on every machine.
+  await page.clock.install();
   await page.goto("/");
   await page.waitForFunction(() => Boolean(window.__canopy?.layout));
+  await page.clock.pauseAt(Date.now() + 60_000);
   const centre = async (name: string) => {
     const b = (await page.locator("b", { hasText: new RegExp(`^${name}$`) }).boundingBox())!;
     return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
   };
+  const frame = () => page.evaluate(() => ({ k: window.__canopy!.frame!.k, violations: window.__canopy!.checkGuarantees().length }));
   const first = await centre("library");
   await page.mouse.click(first.x, first.y);
-  await page.waitForTimeout(120);
+  // Two frames into the first morph, 160 ms of its 600.
+  const samples: { k: number; violations: number }[] = [];
+  for (let step = 0; step < 2; step++) {
+    await page.clock.fastForward(80);
+    samples.push(await frame());
+  }
+  expect(samples.every((s) => s.k > 0 && s.k < 1), "the first morph is still running").toBe(true);
   // Clicked where the title is mid-morph: the second lens interrupts the first.
   const now = await centre("kitchen");
   await page.mouse.click(now.x, now.y);
-  const samples = await page.evaluate(async () => {
-    const out: number[] = [];
-    const t0 = performance.now();
-    while (performance.now() - t0 < 900) {
-      await new Promise((r) => requestAnimationFrame(r));
-      out.push(window.__canopy!.checkGuarantees().length);
-    }
-    return out;
-  });
-  // On a slow runner the first painted frame can already be past the morph; every frame that was drawn must hold.
-  expect(samples.length).toBeGreaterThan(0);
-  expect(samples.filter((v) => v > 0)).toEqual([]);
+  for (let step = 0; step < 10; step++) {
+    await page.clock.fastForward(80);
+    samples.push(await frame());
+  }
+  expect(samples.at(-1)!.k, "the second morph has ended").toBe(0);
+  expect(samples.filter((s) => s.violations > 0)).toEqual([]);
   await expect.poll(() => page.evaluate(() => window.__canopy!.layout?.focus)).toBe("kitchen");
   expect(await violations(page)).toEqual([]);
 });
@@ -328,24 +332,27 @@ test("a lens that folds regions into the group opens and closes in one movement"
     return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
   };
   // Which lenses fold depends on the fonts of the machine, and so does the width at which one does: the window
-  // gets narrower until a lens draws other regions than the overview. Of these lenses, the one lowest on the
-  // screen is clicked, clear of the controls at the top.
+  // gets narrower until one does. The lenses are opened from the lowest on the screen up, clear of the controls
+  // at the top, and the first that draws other regions than the overview is taken.
   let overview = "";
   let folding: string | null = null;
-  for (const width of [760, 700, 640, 580, 520]) {
+  for (const width of [760, 640, 520]) {
     await page.setViewportSize({ width, height: 900 });
     await page.goto("/?city=0&motion=0");
     await page.waitForFunction(() => Boolean(window.__canopy?.layout));
     overview = await ids();
-    let lowest = 0;
     // The group of folded regions has no name of its own to click.
-    for (const name of overview.split(" ").filter((id) => !id.startsWith("group:"))) {
-      const y = (await centre(name)).y;
-      await page.goto(`/?city=0&motion=0&focus=${name}`);
-      await page.waitForFunction(() => Boolean(window.__canopy?.layout));
-      if ((await ids()) !== overview && y > lowest) [folding, lowest] = [name, y];
-      await page.goto("/?city=0&motion=0");
-      await page.waitForFunction(() => Boolean(window.__canopy?.layout));
+    const names: { name: string; x: number; y: number }[] = [];
+    for (const name of overview.split(" ").filter((id) => !id.startsWith("group:"))) names.push({ name, ...(await centre(name)) });
+    for (const { name, x, y } of names.sort((a, b) => b.y - a.y)) {
+      await page.mouse.click(x, y);
+      await page.waitForFunction((id) => window.__canopy?.layout?.focus === id, name);
+      const folds = (await ids()) !== overview;
+      await page.getByRole("button", { name: "overview" }).click();
+      await page.waitForFunction(() => !window.__canopy?.layout?.focus);
+      if (!folds) continue;
+      folding = name;
+      break;
     }
     if (folding) break;
   }
