@@ -319,65 +319,73 @@ test("a lens open from the start gets its camera at once", async ({ page }) => {
 });
 
 test("a lens that folds regions into the group opens and closes in one movement", async ({ page }) => {
+  // The test holds the page's clock while the lens moves, so both morphs have the same frames on every machine.
+  await page.clock.install();
   // On a narrow window the other titles leave the lens no room, and the smallest regions fold while it is open.
-  await page.setViewportSize({ width: 760, height: 900 });
-  await page.goto("/?city=0&motion=0");
-  await page.waitForFunction(() => Boolean(window.__canopy?.layout));
   const ids = () => page.evaluate(() => window.__canopy!.layout!.regions.map((r) => r.id).sort().join(" "));
   const centre = async (name: string) => {
     const b = (await page.locator("b", { hasText: new RegExp(`^${name}$`) }).boundingBox())!;
     return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
   };
-  // Which lenses fold depends on the fonts of the machine: those that draw other regions than the overview. Of
-  // these, the one lowest on the screen is clicked, clear of the controls at the top.
-  const overview = await ids();
+  // Which lenses fold depends on the fonts of the machine, and so does the width at which one does: the window
+  // gets narrower until a lens draws other regions than the overview. Of these lenses, the one lowest on the
+  // screen is clicked, clear of the controls at the top.
+  let overview = "";
   let folding: string | null = null;
-  let lowest = 0;
-  for (const name of overview.split(" ")) {
-    const y = (await centre(name)).y;
-    await page.goto(`/?city=0&motion=0&focus=${name}`);
-    await page.waitForFunction(() => Boolean(window.__canopy?.layout));
-    if ((await ids()) !== overview && y > lowest) [folding, lowest] = [name, y];
+  for (const width of [760, 700, 640, 580, 520]) {
+    await page.setViewportSize({ width, height: 900 });
     await page.goto("/?city=0&motion=0");
     await page.waitForFunction(() => Boolean(window.__canopy?.layout));
+    overview = await ids();
+    let lowest = 0;
+    // The group of folded regions has no name of its own to click.
+    for (const name of overview.split(" ").filter((id) => !id.startsWith("group:"))) {
+      const y = (await centre(name)).y;
+      await page.goto(`/?city=0&motion=0&focus=${name}`);
+      await page.waitForFunction(() => Boolean(window.__canopy?.layout));
+      if ((await ids()) !== overview && y > lowest) [folding, lowest] = [name, y];
+      await page.goto("/?city=0&motion=0");
+      await page.waitForFunction(() => Boolean(window.__canopy?.layout));
+    }
+    if (folding) break;
   }
-  expect(folding, "a lens that folds at 760x900").not.toBeNull();
+  expect(folding, "a lens that folds on a narrow window").not.toBeNull();
 
   await page.goto("/?city=0");
   await page.waitForFunction(() => Boolean(window.__canopy?.layout));
-  /** Every frame drawn for 900 ms: how far the morph is, and each region's share of the bed and its centre. */
-  const sample = () =>
-    page.evaluate(async () => {
+  await page.clock.pauseAt(Date.now() + 60_000);
+  /** The frame on screen: how far the morph is, and each region's share of the bed and its centre. */
+  const read = () =>
+    page.evaluate(() => {
       const bed = Math.PI * window.__canopy!.layout!.params.bedRadius ** 2;
-      const out: { k: number; violations: number; regions: Record<string, [number, number, number]> }[] = [];
-      const read = () => {
-        const frame = window.__canopy!.frame!;
-        const regions: Record<string, [number, number, number]> = {};
-        for (const r of frame.regions) {
-          // The centre of the area. The mean of the corners moves when a cell gets a corner or loses one, which
-          // every neighbour of a region that folds does on the last frames, without the cell going anywhere.
-          let area = 0;
-          let x = 0;
-          let y = 0;
-          r.poly.forEach((p, i) => {
-            const q = r.poly[(i + 1) % r.poly.length]!;
-            const cross = p[0] * q[1] - q[0] * p[1];
-            area += cross / 2;
-            x += (p[0] + q[0]) * cross;
-            y += (p[1] + q[1]) * cross;
-          });
-          regions[r.id] = area ? [Math.abs(area) / bed, x / (6 * area), y / (6 * area)] : [0, r.poly[0]?.[0] ?? 0, r.poly[0]?.[1] ?? 0];
-        }
-        out.push({ k: frame.k, violations: window.__canopy!.checkGuarantees().length, regions });
-      };
-      read();
-      const t0 = performance.now();
-      while (performance.now() - t0 < 900) {
-        await new Promise((r) => requestAnimationFrame(r));
-        read();
+      const frame = window.__canopy!.frame!;
+      const regions: Record<string, [number, number, number]> = {};
+      for (const r of frame.regions) {
+        // The centre of the area. The mean of the corners moves when a cell gets a corner or loses one, which
+        // every neighbour of a region that folds does on the last frames, without the cell going anywhere.
+        let area = 0;
+        let x = 0;
+        let y = 0;
+        r.poly.forEach((p, i) => {
+          const q = r.poly[(i + 1) % r.poly.length]!;
+          const cross = p[0] * q[1] - q[0] * p[1];
+          area += cross / 2;
+          x += (p[0] + q[0]) * cross;
+          y += (p[1] + q[1]) * cross;
+        });
+        regions[r.id] = area ? [Math.abs(area) / bed, x / (6 * area), y / (6 * area)] : [0, r.poly[0]?.[0] ?? 0, r.poly[0]?.[1] ?? 0];
       }
-      return out;
+      return { k: frame.k, violations: window.__canopy!.checkGuarantees().length, regions };
     });
+  /** A frame every 80 ms, from the one at rest through the morph (600 ms) to the layout at rest again. */
+  const sample = async () => {
+    const out = [await read()];
+    for (let step = 0; step < 10; step++) {
+      await page.clock.fastForward(80);
+      out.push(await read());
+    }
+    return out;
+  };
   /**
    * Between two frames a region's area changes by its share of the way the morph went between them (k is the
    * morph's position; a quarter more is allowed), plus 2 % of the bed for the cells settling. Its centre moves
