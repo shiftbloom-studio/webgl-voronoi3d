@@ -769,8 +769,8 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
         } else if (show) taken.push(rectAt(x, y, w, h));
       } else {
         show = !morph && !below && (view.zoom >= l.need - 1e-6 || fitsArea(l, pr, x, y));
-        // Names on plazas and roofs are in the way of hub names like titles are.
-        if (show && l.area) taken.push(rectAt(x, y, l.size.width, l.size.height));
+        // Every name that shows is in the way of hub names like titles are: on a plaza, a roof or a plain tuft.
+        if (show) taken.push(rectAt(x, y, l.size.width, l.size.height));
       }
       l.el.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) translate(-50%, -50%) scale(${scale.toFixed(3)})`;
       // Behind the veil, a title cut by the edge of the screen says less than none: it is hidden.
@@ -933,6 +933,9 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
         taken.push(spot);
         l.el.style.transform = `translate(${((spot[0] + spot[2]) / 2).toFixed(1)}px, ${((spot[1] + spot[3]) / 2).toFixed(1)}px) translate(-50%, -50%)`;
       } else l.side = undefined;
+      // A hub name that loses its spot goes at once. It is not moved any more, so while it faded it would stay
+      // where the view has left it, over whatever takes that place.
+      l.el.style.transitionProperty = spot ? "opacity" : "none";
       l.el.style.opacity = spot ? "1" : "0";
     });
   }
