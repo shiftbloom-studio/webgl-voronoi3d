@@ -71,8 +71,11 @@ export function crownBuffers(frame: CanopyFrame, p: Params, theme: Theme, reuse?
   for (const b of frame.buildings) {
     const base = tone.get(b.region) ?? c3.set(theme.tones[0]);
     const lot = base.clone().lerp(skirt, 0.55);
-    const wall = skirt.clone().lerp(new THREE.Color(theme.trunk), 0.2);
-    const roofs = [skirt.clone().lerp(new THREE.Color(theme.runner), 0.34), skirt.clone().lerp(new THREE.Color(theme.runner), 0.22)];
+    const wall = theme.wall ? new THREE.Color(theme.wall) : skirt.clone().lerp(new THREE.Color(theme.trunk), 0.2);
+    const roof = theme.roof ? new THREE.Color(theme.roof) : null;
+    const roofs = roof
+      ? [roof, roof.clone().lerp(skirt, 0.35)]
+      : [skirt.clone().lerp(new THREE.Color(theme.runner), 0.34), skirt.clone().lerp(new THREE.Color(theme.runner), 0.22)];
     flatAt(b.lot, b.base + 0.02, lot);
     const colorOf = (f: Facet): THREE.Color => {
       const tier = f.tier ?? 0;
@@ -230,7 +233,9 @@ export function leafBuffers(layout: CanopyLayout, nodes: Map<string, NodeInput>,
       if (!node) continue;
       const shape: LeafShape = node.shape ?? "leaf";
       const f = t.facets[lf.facet]!;
-      const k = shape === "seed" ? 0.62 : 1;
+      // A leaf grows with its importance: the least important at about two thirds, the top third at full size.
+      // Without a rank a leaf keeps its full size, as before.
+      const k = shape === "seed" ? 0.62 : shape === "leaf" && node.rank != null ? Math.min(1, 0.64 + 0.5 * node.rank * node.rank) : 1;
       const a = shape === "seed" ? lf.b : lf.a;
       let m: THREE.Matrix4;
       if (node.state === "fallen") {
@@ -325,6 +330,11 @@ export function groundBuffers(frame: CanopyFrame, p: Params, theme: Theme, capac
   ground.rotation.x = -Math.PI / 2;
   ground.position.y = -p.trunk;
   group.add(ground);
+  const shade = new THREE.Mesh(new THREE.CircleGeometry(p.bedRadius, 96), new THREE.ShadowMaterial({ color: theme.trunk, opacity: theme.light.shadow }));
+  shade.rotation.x = -Math.PI / 2;
+  shade.position.y = -p.trunk + 0.05;
+  shade.receiveShadow = true;
+  group.add(shade);
   const sticks = sticksOf(frame, p);
   // The material is white and every stick carries its own colour, so the trunks of single regions can step back.
   const trunks = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.75, 1, 1, 7, 1, true), new THREE.MeshBasicMaterial({ color: "#ffffff" }), Math.max(1, sticks.length, capacity));

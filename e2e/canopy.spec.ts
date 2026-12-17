@@ -486,7 +486,8 @@ test("the frame on screen is the same object on every read while nothing moves, 
 test("a long title on a region that holds little is cut short in the overview, and whole where its heart has room", async ({ page }) => {
   await page.goto("/?crowded=1&motion=0");
   await page.waitForFunction(() => Boolean(window.__canopy?.layout));
-  const titles = () => page.evaluate(() => [...document.querySelectorAll<HTMLElement>("[aria-hidden=true] > div > b")].map((b) => b.textContent ?? ""));
+  // A long title breaks onto two lines; joined again, it reads as the name it stands for.
+  const titles = () => page.evaluate(() => [...document.querySelectorAll<HTMLElement>("[aria-hidden=true] > div > b")].map((b) => (b.textContent ?? "").replace(/-\n/g, "-").replace(/\n/g, " ")));
   const cut = await page.evaluate(() => window.__canopy!.layout!.regions.filter((r) => r.title).map((r) => ({ id: r.id, label: r.label, title: r.title! })));
   // Which names are cut depends on the fonts of the machine; several of this grove's are twenty letters long.
   expect(cut.length).toBeGreaterThan(2);
@@ -497,7 +498,8 @@ test("a long title on a region that holds little is cut short in the overview, a
   // A heart that has room for the whole name as the view is now shows it; the others show the short one.
   const shown = await titles();
   const short = cut.filter((r) => !shown.includes(r.label));
-  expect(short.length).toBeGreaterThan(1);
+  // Titles break onto two lines, so more of the long names fit whole; at least one is still cut short.
+  expect(short.length).toBeGreaterThan(0);
   for (const r of short) expect(shown).toContain(r.title);
   expect(await violations(page)).toEqual([]);
 
