@@ -21,6 +21,7 @@ import {
   type UnderBuffers,
   crownBuffers,
   disposeObject,
+  fadeCrown,
   groundBuffers,
   leafBuffers,
   placeTrunks,
@@ -227,6 +228,10 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
   // The lens: the focused region stays solid while the others turn into a veil, roots run from its trunk to
   // the hubs it shares, and its heart lists its most important notes.
   let lensCrown: CrownBuffers | null = null;
+  /** The region the lens shows (`focus` may have moved on by the time the lens closes). */
+  let lensRegion: string | null = null;
+  /** The crown of a lens that has just closed: it fades out with the veil, so closing the lens does not cut either. */
+  let lensGone: { crown: CrownBuffers; region: string; nodes: Set<string> | null } | null = null;
   let lensRoots: THREE.Group | null = null;
   let lensNodes: Set<string> | null = null;
   let lensHubs: Set<string> | null = null;
@@ -332,6 +337,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     if (veil !== veilTarget) {
       veil = settle(veil, veilTarget);
       applyDepth();
+      paintLeaves();
     }
     draw();
     const moving = veil !== veilTarget || view.azimuth !== target.azimuth || view.tilt !== target.tilt || view.zoom !== target.zoom || view.center[0] !== target.center[0] || view.center[1] !== target.center[1];
@@ -522,6 +528,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     }
     world = new THREE.Group();
     lensCrown = null;
+    lensGone = null;
     lensRoots = null;
     const at = start ?? frameOf(layout);
     crowns = crownBuffers(at, layout.params, theme);
@@ -576,19 +583,36 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
       .slice(0, LENS_LIST.max);
   }
 
+  function dropLensGone() {
+    for (const o of [lensGone?.crown.mesh, lensGone?.crown.lines]) {
+      if (!o) continue;
+      o.removeFromParent();
+      disposeObject(o);
+    }
+    lensGone = null;
+  }
+
   function clearLens() {
+    dropLensGone();
+    // The veil goes back the way it came: the closed lens's crown stays and fades out with it.
+    if (lensCrown && lensRegion && veil > 0 && !reduced()) {
+      lensGone = { crown: lensCrown, region: lensRegion, nodes: lensNodes };
+      lensCrown = null;
+    }
     for (const o of [lensCrown?.mesh, lensCrown?.lines, lensRoots]) {
       if (!o) continue;
       o.removeFromParent();
       disposeObject(o);
     }
     lensCrown = null;
+    lensRegion = null;
     lensRoots = null;
     lensNodes = null;
     lensHubs = null;
     lensList?.el.remove();
     lensList = null;
-    veil = veilTarget = 0;
+    veilTarget = 0;
+    if (!lensGone) veil = 0;
   }
 
   function buildLens() {
@@ -605,6 +629,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
       theme,
     );
     world.add(lensCrown.mesh, lensCrown.lines);
+    lensRegion = r.id;
     veilTarget = 1;
     lensCrown.mesh.castShadow = true;
     lensCrown.mesh.receiveShadow = true;
@@ -1030,11 +1055,16 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     // A search hit is a mark to find. On a crowded building (the narrow tiers of a tower) leaves are small, so a
     // hit there is drawn as large as a usual leaf of this canopy, at most three times its own size.
     const usual = hl ? usualLeaf(set) : 0;
+    const veilNodes = lensNodes ?? lensGone?.nodes ?? null;
     for (const ref of set.refs.values()) {
       const mesh = set.meshes[ref.mesh]!;
-      const lit = (!hl || hl.has(ref.node.id)) && (!near || near.has(ref.node.id)) && (!lensNodes || lensNodes.has(ref.node.id)) && ref.node.state !== "muted";
+      // Outside the lens, leaves dim as its veil comes (and come back as it goes), not in one frame.
+      const shown = (!hl || hl.has(ref.node.id)) && (!near || near.has(ref.node.id)) && ref.node.state !== "muted";
+      const away = veilNodes ? !veilNodes.has(ref.node.id) : false;
+      const lit = shown && !away;
+      const dim = !shown ? DIM : away ? DIM * veil : 0;
       c.copy(ref.color);
-      if (!lit) c.lerp(ref.tone, DIM);
+      if (dim) c.lerp(ref.tone, dim);
       mesh.setColorAt(ref.index, c);
       const hit = hl && lit && ref.leaf.a > 0 && ref.leaf.a < usual ? Math.min(3, usual / ref.leaf.a) : 1;
       // Scaled about the leaf centre (the origin of its own frame); a hovered leaf grows 1.3x.
@@ -1043,7 +1073,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
         // The rim is the leaf at its full size; the leaf sits inside it, smaller and a little above.
         const rim = set.meshes[ref.rim.mesh]!;
         c.copy(ref.rim.color);
-        if (!lit) c.lerp(ref.tone, DIM);
+        if (dim) c.lerp(ref.tone, dim);
         rim.setColorAt(ref.rim.index, c);
         rim.setMatrixAt(ref.rim.index, k === 1 ? ref.base : m.multiplyMatrices(ref.base, size.makeScale(k, k, k)));
         size.makeScale(k * RIM_INNER, k * RIM_INNER, k).setPosition(0, 0, RIM_LIFT);
@@ -1069,22 +1099,37 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
       m.depthWrite = !m.transparent;
       m.needsUpdate = true;
     };
+    // Translucent objects are drawn in this order: the rest (footprints, routes, the ground's shadow), then the
+    // focused crown, the veil, the crown edges, the leaves on top. See fadeCrown.
+    const ORDER = { lens: 1, crowns: 3, lines: 5, leaves: 6 };
     // In the lens the whole canopy is the veil; the focused region is drawn again, solid, over its own part of it.
     // Under the veil the trunks and branches of the other regions step back too: through it they were a thicket
     // of dark lines around the one region that is open.
-    const veiled = lensCrown ? 1 - (1 - VEIL) * veil : 1;
-    // A veil casts no shadow: only what is solid does.
-    if (crowns) crowns.mesh.castShadow = !lensCrown;
+    // Without a lens the veil is 0, or on its way there from a lens that has just closed.
+    if (lensGone && veil === 0) dropLensGone();
+    const veiled = 1 - (1 - VEIL) * veil;
+    // A veil casts no shadow: only what is solid does. Its shadow goes as the veil comes, not in one frame.
     if (crowns) {
-      fade(crowns.mesh.material, veiled);
+      fadeCrown(crowns, Math.min(veiled, 1 - 0.93 * d), ORDER.crowns, 1 - veil);
+      crowns.lines.renderOrder = ORDER.lines;
       crowns.lines.material.opacity = (0.16 * (1 - d) + 0.03 * d) * veiled;
     }
-    if (ground) tintTrunks(ground.trunks, lensCrown ? focus : null, QUIET * veil, theme.ground);
+    if (ground) tintTrunks(ground.trunks, lensRegion ?? lensGone?.region ?? null, QUIET * veil, theme.ground);
     if (lensCrown) {
-      fade(lensCrown.mesh.material);
+      fadeCrown(lensCrown, 1 - 0.93 * d, ORDER.lens);
+      lensCrown.lines.renderOrder = ORDER.lines;
       lensCrown.lines.material.opacity = 0.16 * (1 - d) + 0.03 * d;
     }
-    for (const set of [leaves, morph?.old]) if (set) fade(set.material);
+    if (lensGone) {
+      fadeCrown(lensGone.crown, Math.min(veil, 1 - 0.93 * d), ORDER.lens, veil);
+      lensGone.crown.lines.renderOrder = ORDER.lines;
+      lensGone.crown.lines.material.opacity = (0.16 * (1 - d) + 0.03 * d) * veil;
+    }
+    for (const set of [leaves, morph?.old]) {
+      if (!set) continue;
+      fade(set.material);
+      for (const m of Object.values(set.meshes)) m.renderOrder = ORDER.leaves;
+    }
     // Below the middle of the dial the canopy is a veil: routes are drawn over it, so they never disappear behind it.
     routes?.traverse((o) => {
       const m = (o as THREE.Mesh).material as THREE.Material | undefined;

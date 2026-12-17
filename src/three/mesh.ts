@@ -17,6 +17,8 @@ const V = (q: Vec2, h: number): [number, number, number] => [q[0], h, q[1]];
 export interface CrownBuffers {
   mesh: THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMaterial>;
   lines: THREE.LineSegments<THREE.BufferGeometry, THREE.LineBasicMaterial>;
+  /** Depth-only twin of `mesh` (one of its children), drawn just before it while it is translucent: see `fadeCrown`. */
+  depth: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
 }
 
 /** Crowns, hearts, plates and skirts of a frame (a layout at rest, or one step of a morph). */
@@ -138,7 +140,15 @@ export function crownBuffers(frame: CanopyFrame, p: Params, theme: Theme, reuse?
       new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 }),
     ),
     lines: new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: theme.ink, transparent: true, opacity: 0.16 })),
+    depth: new THREE.Mesh(
+      new THREE.BufferGeometry(),
+      new THREE.MeshBasicMaterial({ colorWrite: false, transparent: true, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 }),
+    ),
   };
+  if (!reuse) {
+    out.depth.visible = false;
+    out.mesh.add(out.depth);
+  }
   if (reuse) {
     // New geometry per frame: dispose frees the old GPU buffers, which replacing attributes alone would leak.
     out.mesh.geometry.dispose();
@@ -150,9 +160,39 @@ export function crownBuffers(frame: CanopyFrame, p: Params, theme: Theme, reuse?
   out.mesh.geometry.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
   out.mesh.geometry.computeVertexNormals();
   out.mesh.geometry.computeBoundingSphere();
+  out.depth.geometry = out.mesh.geometry;
   out.lines.geometry.setAttribute("position", new THREE.Float32BufferAttribute(line, 3));
   out.lines.geometry.computeBoundingSphere();
   return out;
+}
+
+/**
+ * Fades a crown mesh to opacity `o` without a jump. Drawn translucent with no depth of its own, a crown showed its
+ * undersides and back walls through its tops and covered its own leaves, so the first step off solid changed its
+ * colour at once. Instead its depth-only twin is drawn first, and the colour pass blends only the nearest surface:
+ * at `o` = 1 that is exactly the solid crown, and it fades from there. `order` sets where the pair is drawn among the
+ * translucent objects (the twin at `order`, the crown at `order + 1`); everything that should show through has to
+ * come before it.
+ */
+export function fadeCrown(c: CrownBuffers, o: number, order: number, shadow = 1): void {
+  // A shadow cannot be translucent, so a fading one is dithered (alpha hash) in the shadow map; PCF smooths it.
+  c.mesh.castShadow = shadow > 0.001;
+  if (shadow < 0.999) {
+    const s = (c.mesh.customDepthMaterial ??= new THREE.MeshDepthMaterial({ alphaHash: true }));
+    s.opacity = shadow;
+  } else if (c.mesh.customDepthMaterial) {
+    c.mesh.customDepthMaterial.dispose();
+    c.mesh.customDepthMaterial = undefined;
+  }
+  const m = c.mesh.material;
+  const clear = o < 0.999;
+  if (m.transparent !== clear) m.needsUpdate = true;
+  m.transparent = clear;
+  m.opacity = o;
+  m.depthWrite = !clear;
+  c.depth.visible = clear;
+  c.depth.renderOrder = order;
+  c.mesh.renderOrder = order + 1;
 }
 
 /** A pointed leaf inside the unit ellipse: two parabola arcs that meet in a tip at both ends. */
@@ -402,6 +442,7 @@ export function disposeObject(o: THREE.Object3D): void {
     any.geometry?.dispose();
     if (Array.isArray(any.material)) any.material.forEach((m) => m.dispose());
     else any.material?.dispose();
+    x.customDepthMaterial?.dispose();
   });
 }
 
