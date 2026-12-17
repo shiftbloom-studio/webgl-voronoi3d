@@ -87,7 +87,7 @@ The table of a quarter is split into plots, sized by the nodes each building hol
 | `stepped` | three tiers with terraces between them | 30 to 59 |
 | `tower` | four narrow tiers and a parapet around the roof | 60 and more |
 
-Walls cannot be vertical here. A vertical wall would hide what stands behind it as soon as the camera tilts, so every face of a building is at most `slope` steep, like the side of a crown. Height comes from setbacks and from the pitch of a roof, and is capped at `params.blockHeight`. A bigger plot gives a taller building, so the big sub-topics stand out. The renderer draws walls darker than roofs, each tier a little lighter than the one below, a dark line where a tier steps back, and a band of windows on walls wide enough for one. All of it comes from the theme's existing colours.
+Walls cannot be vertical here. A vertical wall would hide what stands behind it as soon as the camera tilts, so every face of a building is at most `slope` steep, like the side of a crown. Height comes from setbacks and from the pitch of a roof, and is capped at `params.blockHeight`. A bigger plot gives a taller building, so the big sub-topics stand out. The renderer draws walls darker than roofs, each tier a little lighter than the one below, a dark line where a tier steps back, and a band of windows on walls wide enough for one. All of it comes from the theme's colours: walls and ridge roofs follow `skirt`, `trunk` and `runner` unless the theme sets `wall` and `roof`.
 
 What `checkGuarantees` and `checkFrame` check on top of the canopy's guarantees:
 

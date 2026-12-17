@@ -31,7 +31,7 @@ import {
   RIM_LIFT,
   samePlaces,
 } from "./mesh.js";
-import { DEFAULT_STRINGS, type Strings, type Theme, canvasMeasure, resolveTheme } from "./theme.js";
+import { DEFAULT_STRINGS, type Strings, type ThemeInput, canvasMeasure, resolveTheme, titleLines } from "./theme.js";
 import { DEFAULT_VIEW, type Projection, type Screen, type View, clampView, lensZoom, projection, safeRect, toPlan, toScreen, viewOn, zoomAt } from "./view.js";
 
 export interface CanopyHit {
@@ -62,7 +62,7 @@ export interface CanopyOptions {
   view?: Partial<View>;
   /** What panels cover; the grove fits the rest. */
   inset?: Inset;
-  theme?: Partial<Theme>;
+  theme?: ThemeInput;
   strings?: Partial<Strings>;
   reducedMotion?: boolean | "auto";
   /** Show the outline tree as a visible panel instead of only to assistive technology. */
@@ -125,6 +125,8 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
   const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
   renderer.setPixelRatio(Math.min(2, Math.max(1, window.devicePixelRatio || 1)));
   renderer.setClearColor(theme.paper);
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
   const canvas = renderer.domElement;
   canvas.style.cssText = "display:block;width:100%;height:100%;touch-action:none;outline:none";
   canvas.setAttribute("aria-hidden", "true");
@@ -179,9 +181,24 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
   // ---------------------------------------------------------------- scene
   const scene = new THREE.Scene();
   const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, -2000, 4000);
-  scene.add(new THREE.HemisphereLight("#ffffff", "#f1e2de", 2.1));
-  const sun = new THREE.DirectionalLight("#fff6f2", 0.95);
-  sun.position.set(-60, 140, 40);
+  const sky = new THREE.HemisphereLight();
+  scene.add(sky);
+  const sun = new THREE.DirectionalLight();
+  sun.position.set(-95, 120, 55);
+  sun.shadow.mapSize.set(4096, 4096);
+  sun.shadow.camera.near = 1;
+  sun.shadow.camera.far = 420;
+  sun.shadow.bias = -0.0012;
+  sun.shadow.radius = 3;
+  const lightUp = () => {
+    sky.color.set(theme.light.sky);
+    sky.groundColor.set(theme.light.ground);
+    sky.intensity = theme.light.skyIntensity;
+    sun.color.set(theme.light.sun);
+    sun.intensity = theme.light.sunIntensity;
+    sun.castShadow = theme.light.shadow > 0;
+  };
+  lightUp();
   scene.add(sun);
   let world: THREE.Group | null = null;
   let crowns: CrownBuffers | null = null;
@@ -508,6 +525,12 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     lensRoots = null;
     const at = start ?? frameOf(layout);
     crowns = crownBuffers(at, layout.params, theme);
+    const reach = layout.params.bedRadius * 1.3;
+    sun.shadow.camera.left = sun.shadow.camera.bottom = -reach;
+    sun.shadow.camera.right = sun.shadow.camera.top = reach;
+    sun.shadow.camera.updateProjectionMatrix();
+    crowns.mesh.castShadow = true;
+    crowns.mesh.receiveShadow = true;
     world.add(crowns.mesh, crowns.lines);
     leaves = leafBuffers(layout, nodes, theme);
     for (const m of Object.values(leaves.meshes)) world.add(m);
@@ -583,6 +606,8 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     );
     world.add(lensCrown.mesh, lensCrown.lines);
     veilTarget = 1;
+    lensCrown.mesh.castShadow = true;
+    lensCrown.mesh.receiveShadow = true;
     if (reduced()) veil = 1;
     lensNodes = new Set(leavesIn(r.id).map((l) => l.node));
     // Roots: this region's runners, from its trunk base along the corridors to every hub it shares, drawn in full.
@@ -642,13 +667,22 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
       const el = document.createElement("div");
       el.style.cssText = `${base};color:${theme.ink}`;
       const b = document.createElement("b");
-      b.style.cssText = `display:block;font:${theme.fonts.title};line-height:22px`;
+      b.style.cssText = `display:block;white-space:pre;font:${theme.fonts.title};line-height:22px`;
       // Cut short here, or where a running morph comes from: the title has both texts, and shows the short one first.
       const short = r.title ? r : comingFrom?.regions.find((x) => x.id === r.id && x.title);
-      b.textContent = short?.title ?? r.label;
+      b.textContent = titleLines(short?.title ?? r.label).join("\n");
       const span = document.createElement("span");
-      span.style.cssText = `display:block;font:${theme.fonts.caption};line-height:14px;letter-spacing:.12em;opacity:.62`;
-      span.textContent = r.caption ?? "";
+      span.style.cssText = `display:block;white-space:pre;font:${theme.fonts.caption};line-height:14px;letter-spacing:.03em;opacity:.86`;
+      const marks = opts.regions.find((q) => q.id === r.id)?.captionColors;
+      let mark = 0;
+      for (const part of (r.caption ?? "").split(/(\u25CF)/)) {
+        if (part === "\u25CF" && marks) {
+          const dot = document.createElement("span");
+          dot.textContent = part;
+          dot.style.color = marks[mark++] ?? "";
+          span.append(dot);
+        } else span.append(part);
+      }
       el.append(b, span);
       labelLayer.appendChild(el);
       labels.push({
@@ -1039,6 +1073,8 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     // Under the veil the trunks and branches of the other regions step back too: through it they were a thicket
     // of dark lines around the one region that is open.
     const veiled = lensCrown ? 1 - (1 - VEIL) * veil : 1;
+    // A veil casts no shadow: only what is solid does.
+    if (crowns) crowns.mesh.castShadow = !lensCrown;
     if (crowns) {
       fade(crowns.mesh.material, veiled);
       crowns.lines.material.opacity = (0.16 * (1 - d) + 0.03 * d) * veiled;
@@ -1644,6 +1680,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
       let focusMoved = false;
       if (next.theme && JSON.stringify(next.theme) !== JSON.stringify(prev.theme)) {
         theme = resolveTheme(opts.theme);
+        lightUp();
         renderer.setClearColor(theme.paper);
         root.style.background = theme.paper;
         if (!opts.measure) measure = canvasMeasure(theme);

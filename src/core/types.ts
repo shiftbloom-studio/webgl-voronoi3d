@@ -13,8 +13,10 @@ export interface RegionInput {
   parent?: string | null;
   /** Shown in the cell; the full text also goes to the accessibility tree. */
   label: string;
-  /** Second line of a top-level title, e.g. "214 notes". */
+  /** Second line of a top-level title, e.g. "214 notes". A "\n" starts a line of its own, e.g. for state marks. */
   caption?: string;
+  /** CSS colours for the marks ("\u25CF") in the caption, in order, e.g. one per state the counts stand for. */
+  captionColors?: string[];
   /** Extra area share. Default: the number of nodes inside. */
   weight?: number;
   /** Top level only: keep at the centre of the bed. */

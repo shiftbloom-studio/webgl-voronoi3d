@@ -9,11 +9,11 @@ import type { CanopyFrame } from "../core/morph.js";
 import type { RhizomeLayout } from "../core/rhizome.js";
 import type { CanopyLayout, HubInput, Inset, LinkInput, Measure, NodeInput, Params, RegionInput } from "../core/types.js";
 import { type Canopy, type CanopyHit, type Highlight, createCanopy } from "../three/canopy.js";
-import type { Strings, Theme } from "../three/theme.js";
+import type { Strings, Theme, ThemeInput } from "../three/theme.js";
 import type { View } from "../three/view.js";
 import { TIP_GAP, tipPlace } from "./tip.js";
 
-export type { CanopyHit, Highlight, Strings, Theme, View };
+export type { CanopyHit, Highlight, Strings, Theme, ThemeInput, View };
 
 export interface Voronoi3DHandle {
   flyTo(id: string): void;
@@ -51,7 +51,7 @@ export interface Voronoi3DProps {
   defaultView?: Partial<View>;
   onViewChange?: (view: View) => void;
   inset?: Inset;
-  theme?: Partial<Theme>;
+  theme?: ThemeInput;
   strings?: Partial<Strings>;
   reducedMotion?: boolean | "auto";
   showOutline?: boolean;
