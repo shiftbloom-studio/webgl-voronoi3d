@@ -71,6 +71,13 @@ export interface CanopyOptions {
   /** Text sizes in px; default: canvas measureText with the theme fonts. */
   measure?: Measure;
   params?: Partial<Params>;
+  /**
+   * Where the regions stood on an earlier visit, as `onSitesChange` gave them. The first overview starts from there,
+   * so it looks the same again, also when sizes changed or a region joined. Read once, when the view is made.
+   */
+  sites?: Record<string, Vec2>;
+  /** The overview was laid out: the places of its regions, and those `sites` knew of regions it does not show. Keep them for the next visit. */
+  onSitesChange?: (sites: Record<string, Vec2>) => void;
   onSelect?: (hit: CanopyHit | null) => void;
   onFocusChange?: (id: string | null) => void;
   /** The depth dial moved from inside (the `d` key). */
@@ -374,6 +381,8 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
   }
 
   // ---------------------------------------------------------------- layout and scene building
+  let places: Record<string, Vec2> = { ...opts.sites };
+
   function relayout(animate = false) {
     if (disposed) return;
     // A morph that is still running hands over where it is now, so the next one turns from there (no jump).
@@ -395,12 +404,17 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
         areaBoost,
         // Seeded from where the canopy is now, not from the old target: a running morph's cells then keep their
         // order and do not pass through each other on the way to the new target.
-        previous: before,
+        // The first layout starts from the places of the last visit.
+        previous: before ?? (opts.sites ? { sites: places } : null),
         params: opts.params,
         more: strings.more,
         rest: strings.rest,
       });
-      if (plain) overview = { layout, made };
+      if (plain) {
+        overview = { layout, made };
+        places = { ...places, ...layout.sites };
+        opts.onSitesChange?.(places);
+      }
     }
     if (focus && !layout.regions.some((r) => r.id === focus)) {
       // The focused region is gone (folded into a group, or no longer given): the camera leaves the lens too.

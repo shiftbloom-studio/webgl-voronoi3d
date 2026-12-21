@@ -5,6 +5,7 @@
 
 import { type JSX, type ReactNode, type Ref, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import type { Violation } from "../core/check.js";
+import type { Vec2 } from "../core/geometry.js";
 import type { CanopyFrame } from "../core/morph.js";
 import type { RhizomeLayout } from "../core/rhizome.js";
 import type { CanopyLayout, HubInput, Inset, LinkInput, Measure, NodeInput, Params, RegionInput } from "../core/types.js";
@@ -57,6 +58,10 @@ export interface Voronoi3DProps {
   showOutline?: boolean;
   measure?: Measure;
   params?: Partial<Params>;
+  /** Where the regions stood on an earlier visit, as `onSitesChange` gave them. Read once, on mount. */
+  sites?: Record<string, Vec2>;
+  /** The overview was laid out: the places of its regions, to keep for the next visit. */
+  onSitesChange?: (sites: Record<string, Vec2>) => void;
   renderTooltip?: (hit: CanopyHit) => ReactNode;
   className?: string;
   ref?: Ref<Voronoi3DHandle>;
@@ -103,6 +108,8 @@ export function Voronoi3D(props: Voronoi3DProps): JSX.Element {
       showOutline: p.showOutline,
       measure: p.measure,
       params: p.params,
+      sites: p.sites,
+      onSitesChange: (sites) => latest.current.onSitesChange?.(sites),
       onSelect: (hit) => latest.current.onSelect?.(hit),
       onFocusChange: (id) => latest.current.onFocusChange?.(id),
       onDepthChange: (d) => latest.current.onDepthChange?.(d),
