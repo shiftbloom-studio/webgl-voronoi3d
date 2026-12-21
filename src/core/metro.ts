@@ -284,6 +284,12 @@ export function routeMetro(layout: CanopyLayout, hubs: readonly HubInput[], link
   const tracks: { hub: number; stops: number[]; path: number[] }[] = [];
   for (const i of named) {
     const order = tour([...touch[i]!.keys()].filter((s) => stops[s]!.v >= 0), stops);
+    if (order.length < 2) {
+      // More stations than the map has room for: what is left of this line is no line.
+      drawn.delete(i);
+      bundled.push(i);
+      continue;
+    }
     const path = [stops[order[0]!]!.v];
     const own = new Set<number>();
     let heading = -1;

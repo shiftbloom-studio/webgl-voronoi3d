@@ -63,7 +63,7 @@ export interface CanopyOptions {
   /** The floor being read, by id. Default: the lowest. */
   floor?: string | null;
   /**
-   * What is drawn below ground. "metro" (default): hubs as metro lines, thickness by links, everything else added
+   * What is drawn below ground. "metro" (default with `hubs` or `floors`): hubs as metro lines, thickness by links, everything else added
    * up in the tunnels. "runners": hubs as dots on the corridors between regions, with one runner to each region.
    */
   underground?: "metro" | "runners";
@@ -89,6 +89,13 @@ export interface CanopyOptions {
   /** Text sizes in px; default: canvas measureText with the theme fonts. */
   measure?: Measure;
   params?: Partial<Params>;
+  /**
+   * Where the regions stood on an earlier visit, as `onSitesChange` gave them. The first overview starts from there,
+   * so it looks the same again, also when sizes changed or a region joined. Read once, when the view is made.
+   */
+  sites?: Record<string, Vec2>;
+  /** The overview was laid out: the places of its regions, and those `sites` knew of regions it does not show. Keep them for the next visit. */
+  onSitesChange?: (sites: Record<string, Vec2>) => void;
   onSelect?: (hit: CanopyHit | null) => void;
   onFocusChange?: (id: string | null) => void;
   /** Another floor was opened from inside (its tag, a click on its veil, Page Up and Page Down). */
@@ -265,7 +272,8 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
   let metro: MetroLayout | null = null;
   let metroMade: unknown[] = [];
   let rails: MetroBuffers | null = null;
-  const isMetro = () => (opts.underground ?? "metro") === "metro";
+  // Without hubs and floors there is nothing to ride: below ground stays as it was before the metro.
+  const isMetro = () => (opts.underground ?? (opts.hubs?.length || opts.floors?.length ? "metro" : "runners")) === "metro";
 
   // Floors: `level` is the floor being read, `shownLevel` follows it while the floors turn.
   let floors: FloorsLayout | null = null;
@@ -408,7 +416,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
 
   function currentProjection(): Projection {
     screen.rise = floors ? (shownLevel - level) * params().floorHeight : 0;
-    screen.foot = floors ? 54 : 0;
+    screen.foot = floors ? 8 + 46 * tagRows : 0;
     screen.dive = isMetro() ? depth * depth * (3 - 2 * depth) : 0;
     return projection(view, screen, params());
   }
@@ -440,6 +448,8 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
   }
 
   // ---------------------------------------------------------------- layout and scene building
+  let places: Record<string, Vec2> = { ...opts.sites };
+
   function relayout(animate = false) {
     if (disposed) return;
     // A morph that is still running hands over where it is now, so the next one turns from there (no jump).
@@ -464,14 +474,20 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
         areaBoost,
         // Seeded from where the canopy is now, not from the old target: a running morph's cells then keep their
         // order and do not pass through each other on the way to the new target.
-        previous: before,
+        // With kept places an overview always starts from them, also after a lens the page opened in or notes that
+        // loaded while a lens was open: a lens pushes the other regions aside, and that is not to be kept.
+        previous: opts.sites && (plain || !before) ? { sites: places } : before,
         params: opts.params,
         more: strings.more,
         rest: strings.rest,
       };
       floors = opts.floors?.length ? layoutFloors({ regions, nodes: opts.nodes, floors: opts.floors }, viewport, measure, options) : null;
       layout = floors ? floors.floors[level]! : layoutCanopy({ regions, nodes: opts.nodes }, viewport, measure, options);
-      if (plain) overview = { layout, made, floors };
+      if (plain) {
+        overview = { layout, made, floors };
+        places = { ...places, ...layout.sites };
+        opts.onSitesChange?.(places);
+      }
     }
     if (focus && !layout.regions.some((r) => r.id === focus)) {
       // The focused region is gone (folded into a group, or no longer given): the camera leaves the lens too.
@@ -652,6 +668,12 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     return (rhizome ??= routeRhizome(layout!, opts.hubs ?? []));
   }
 
+  /** Builds the scene again on the same layout. A morph that is still running goes straight to its end first. */
+  function rebuild() {
+    endMorph();
+    build();
+  }
+
   /** The metro of the shared plan: the same on every floor, laid out once for what it is made of. */
   function buildMetro() {
     if (!layout || !world || !under) return;
@@ -760,6 +782,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     tags.textContent = "";
     tagList = [];
     tags.setAttribute("aria-label", strings.floors);
+    tags.style.display = floors ? "" : "none";
     if (!floors || !opts.floors?.length) return;
     const hl = opts.highlight;
     const hits = floors.floors.map(() => 0);
@@ -808,6 +831,8 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
 
   /** Room the tags take on screen, for the labels to keep clear of. */
   let tagRects: Rect[] = [];
+  /** Rows the tags take at the bottom: more than one where the screen is too narrow for all of them side by side. */
+  let tagRows = 1;
 
   /** The tags stand left of the stack, each at the height of its floor with a line to its edge; in a row at the bottom where there is no room. */
   function placeTags(pr: Projection) {
@@ -826,16 +851,29 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     const edgeOf = (t: Tag) => toScreen(flat, -R * b.right[0], t.floor < 0 ? -p.trunk : (t.floor - level) * p.floorHeight, -R * b.right[2]);
     const edge = edgeOf(tagList[0]!)[0];
     if (edge - safe.x < wide + 30) {
-      const total = tagList.reduce((s, t) => s + t.width + 4, -4);
-      let x = Math.max(safe.x + 6, safe.x + (safe.w - total) / 2);
+      const length = (row: Tag[]) => row.reduce((s, t) => s + t.width + 4, -4);
+      const rows: Tag[][] = [[]];
       for (const t of tagList) {
-        const y = safe.y + safe.h - h - 6;
-        t.el.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
-        tagRects.push([x, y, x + t.width, y + h]);
-        x += t.width + 4;
+        const row = rows[rows.length - 1]!;
+        if (row.length && length([...row, t]) > safe.w - 12) rows.push([t]);
+        else row.push(t);
+      }
+      rows.forEach((row, i) => {
+        let x = Math.max(safe.x + 6, safe.x + (safe.w - length(row)) / 2);
+        const y = safe.y + safe.h - (rows.length - i) * (h + 4) - 2;
+        for (const t of row) {
+          t.el.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
+          tagRects.push([x, y, x + t.width, y + h]);
+          x += t.width + 4;
+        }
+      });
+      if (tagRows !== rows.length) {
+        tagRows = rows.length;
+        schedule();
       }
       return;
     }
+    tagRows = 1;
     const ys = tagList.map((t) => edgeOf(t)[1]);
     // Seen from above the floors lie on each other: the tags keep their distance.
     const mid = ys.reduce((s, y) => s + y, 0) / ys.length;
@@ -1872,7 +1910,9 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     opts.onSelect?.({ type: "hub", id });
     const h = opts.hubs?.find((x) => x.id === id);
     if (h) live.textContent = strings.hubSummary(h.label, h.regions.length);
-    buildRoutes();
+    // A hub without a line of its own gets one while it is selected.
+    if (metro?.bundled.includes(id)) rebuild();
+    else buildRoutes();
     paintLeaves();
   }
 
@@ -2319,8 +2359,9 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
         // New links in the same call: their routes are drawn before the leaves are painted.
         if (needBuild) buildRoutes();
         recolour(prev.nodes);
+        if (needBuild && metro) rebuild();
       } else if (needBuild) {
-        if (metro) build();
+        if (metro) rebuild();
         else buildRoutes();
         paintLeaves();
       }
@@ -2330,7 +2371,8 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
       if ("selected" in next && (next.selected ?? null) !== selected) {
         selected = next.selected ?? null;
         uncover(selected);
-        buildRoutes();
+        if (selected && metro?.bundled.includes(selected)) rebuild();
+        else buildRoutes();
         paintLeaves();
       }
       if (next.view && !sameView(next.view, target)) setTarget(next.view);

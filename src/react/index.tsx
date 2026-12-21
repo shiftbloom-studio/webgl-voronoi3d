@@ -1,3 +1,5 @@
+"use client";
+
 // SPDX-License-Identifier: MIT
 //
 // <Voronoi3D>: a thin React wrapper over createCanopy. Every stateful prop works controlled
@@ -5,6 +7,7 @@
 
 import { type JSX, type ReactNode, type Ref, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import type { Violation } from "../core/check.js";
+import type { Vec2 } from "../core/geometry.js";
 import type { CanopyFrame } from "../core/morph.js";
 import type { FloorsLayout } from "../core/floors.js";
 import type { MetroLayout } from "../core/metro.js";
@@ -47,7 +50,7 @@ export interface Voronoi3DProps {
   floor?: string | null;
   defaultFloor?: string | null;
   onFloorChange?: (id: string) => void;
-  /** Below ground: "metro" (default) or "runners". */
+  /** Below ground: "metro" (default with `hubs` or `floors`) or "runners". */
   underground?: "metro" | "runners";
   /** Metro: how many hubs get a line of their own. Default 14. */
   metroLines?: number;
@@ -74,6 +77,10 @@ export interface Voronoi3DProps {
   showOutline?: boolean;
   measure?: Measure;
   params?: Partial<Params>;
+  /** Where the regions stood on an earlier visit, as `onSitesChange` gave them. Read once, on mount. */
+  sites?: Record<string, Vec2>;
+  /** The overview was laid out: the places of its regions, to keep for the next visit. */
+  onSitesChange?: (sites: Record<string, Vec2>) => void;
   renderTooltip?: (hit: CanopyHit) => ReactNode;
   className?: string;
   ref?: Ref<Voronoi3DHandle>;
@@ -125,6 +132,8 @@ export function Voronoi3D(props: Voronoi3DProps): JSX.Element {
       showOutline: p.showOutline,
       measure: p.measure,
       params: p.params,
+      sites: p.sites,
+      onSitesChange: (sites) => latest.current.onSitesChange?.(sites),
       onSelect: (hit) => latest.current.onSelect?.(hit),
       onFocusChange: (id) => latest.current.onFocusChange?.(id),
       onDepthChange: (d) => latest.current.onDepthChange?.(d),

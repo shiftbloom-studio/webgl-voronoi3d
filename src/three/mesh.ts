@@ -455,6 +455,8 @@ export function disposeObject(o: THREE.Object3D): void {
     if (Array.isArray(any.material)) any.material.forEach((m) => m.dispose());
     else any.material?.dispose();
     x.customDepthMaterial?.dispose();
+    // The places and colours of the instances are buffers of their own, freed only by the mesh itself.
+    if (x instanceof THREE.InstancedMesh) x.dispose();
   });
 }
 
