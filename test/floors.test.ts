@@ -47,4 +47,16 @@ describe("metro", () => {
     const last = net.bundled.at(-1)!;
     expect(routeMetro(plan, data.hubs, data.links, { always: [last] }).lines.some((l) => l.id === last)).toBe(true);
   });
+  it("keeps every title's disc inside its own region, so no two titles can meet", () => {
+    for (const r of plan.regions) {
+      const { at } = net.titles[r.id]!;
+      const edge = Math.min(
+        ...r.poly.map((a, k) => {
+          const b = r.poly[(k + 1) % r.poly.length]!;
+          return Math.abs((b[0] - a[0]) * (at[1] - a[1]) - (b[1] - a[1]) * (at[0] - a[0])) / Math.hypot(b[0] - a[0], b[1] - a[1]);
+        }),
+      );
+      expect(edge).toBeGreaterThanOrEqual(r.titleDisc * (1 - 1e-6));
+    }
+  });
 });

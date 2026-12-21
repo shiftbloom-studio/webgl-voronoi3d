@@ -516,7 +516,7 @@ function bend(a: number, b: number, c: number, W: number): number {
   return Math.atan2(d[0] * e[1] - d[1] * e[0], d[0] * e[0] + d[1] * e[1]);
 }
 
-/** Per region: the point of its footprint that is furthest from every tunnel and from its edge. */
+/** Per region: where its title goes, as far as it can from every tunnel and from the edge of the footprint. */
 function titleSpots(layout: CanopyLayout, tunnels: readonly MetroTunnel[]): MetroLayout["titles"] {
   const out: MetroLayout["titles"] = {};
   const far = (q: Vec2, a: Vec2, b: Vec2) => {
@@ -526,18 +526,26 @@ function titleSpots(layout: CanopyLayout, tunnels: readonly MetroTunnel[]): Metr
     return Math.hypot(q[0] - a[0] - dx * t, q[1] - a[1] - dy * t);
   };
   for (const r of layout.regions) {
-    let best = { at: r.c, r: 0 };
+    const edge = (q: Vec2) => Math.min(...r.poly.map((a, k) => far(q, a, r.poly[(k + 1) % r.poly.length]!)));
+    const clear = (q: Vec2, room: number, enough: number) => {
+      let d = room;
+      for (const t of tunnels) if (d > enough) d = Math.min(d, far(q, t.a, t.b) - t.width / 2);
+      return d;
+    };
+    // The heart always holds the title. Another spot does when the title's disc fits inside the footprint there, so
+    // no two titles can meet, whatever the view.
+    let best = { at: r.heart.c, r: clear(r.heart.c, edge(r.heart.c), 0) };
     const x0 = Math.min(...r.poly.map((q) => q[0]));
     const x1 = Math.max(...r.poly.map((q) => q[0]));
     const y0 = Math.min(...r.poly.map((q) => q[1]));
     const y1 = Math.max(...r.poly.map((q) => q[1]));
-    for (let i = 1; i < 16; i++)
-      for (let j = 1; j < 16; j++) {
-        const q: Vec2 = [x0 + ((x1 - x0) * i) / 16, y0 + ((y1 - y0) * j) / 16];
+    for (let i = 1; i < 24; i++)
+      for (let j = 1; j < 24; j++) {
+        const q: Vec2 = [x0 + ((x1 - x0) * i) / 24, y0 + ((y1 - y0) * j) / 24];
         if (!contains(r.poly, q)) continue;
-        // A title is wider than high: half its room may reach over the edge of the footprint.
-        let d = Math.min(...r.poly.map((a, k) => far(q, a, r.poly[(k + 1) % r.poly.length]!))) * 2;
-        for (const t of tunnels) if (d > best.r) d = Math.min(d, far(q, t.a, t.b) - t.width / 2);
+        const room = edge(q);
+        if (room < r.titleDisc) continue;
+        const d = clear(q, room, best.r);
         if (d > best.r) best = { at: q, r: d };
       }
     out[r.id] = best;
