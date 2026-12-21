@@ -43,14 +43,33 @@ export interface NodeInput {
   rim?: string;
   /** Any monotonic number (ms); used by the time dial. */
   t?: number;
+  /** The floor the node is on: the id of one of the `floors`. Without one (or with an unknown one) it is on the lowest. */
+  floor?: string;
   state?: "normal" | "muted" | "fallen";
+}
+
+/**
+ * One floor of the canopy. Floors are given from the lowest to the highest and share one plan: a region stands on
+ * the same place on every floor, so what is above a note is about the same thing. What a floor means (how condensed
+ * the knowledge is, a period, a source) is up to the caller.
+ */
+export interface FloorInput {
+  id: string;
+  label: string;
+  /** Second part of the floor's tag, e.g. "214 notes". Default: the number of nodes on it. */
+  caption?: string;
+  /** Captions of top-level regions on this floor, by region id. A region without one keeps its own `caption`. */
+  captions?: Record<string, string>;
 }
 
 export interface HubInput {
   id: string;
   label: string;
   weight?: number;
+  /** Regions of any level. In the metro each one is a stop: a topic where one is named, else the region itself. */
   regions: string[];
+  /** CSS colour of the hub's metro line. Default: one of the theme's `lines`. */
+  color?: string;
 }
 
 export interface LinkInput {
@@ -85,7 +104,14 @@ export interface Params {
   slope: number;
   gapRegion: number;
   gapTuft: number;
+  /** Height of the canopy above the ground. With floors, the layout of a floor holds the height of that floor. */
   trunk: number;
+  /** Height between two floors. */
+  floorHeight: number;
+  /** Set on the layout of a floor: the height of the floors above it. */
+  stack?: number;
+  /** Set on the layout of a floor: the height above the floor (or ground) it stands on. */
+  stand?: number;
   skirt: number;
   /** Zoom (x overview) from which topic names are promised outside the lens. */
   focusZoom: number;

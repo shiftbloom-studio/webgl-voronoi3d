@@ -1,5 +1,13 @@
 # @shiftbloom-studio/webgl-voronoi3d
 
+## 0.6.0
+
+### Minor Changes
+
+- Floors: pass `floors` and name one on each node (`floor`), and the canopy becomes a stack to flip through (`floor`, `onFloorChange`, PageUp and PageDown). Every floor stands on the same plan, one is solid, the others are a veil.
+  
+  Below ground is now a metro map: a line per hub, stations under the topics it touches, shared tunnels for everything else, readable with 100,000 links. `metroLines` sets how many hubs get a line, `HubInput.color` their colour, and `underground="runners"` brings the earlier network back.
+
 ## 0.5.0
 
 ### Minor Changes

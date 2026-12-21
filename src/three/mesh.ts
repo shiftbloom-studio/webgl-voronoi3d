@@ -190,7 +190,8 @@ export function fadeCrown(c: CrownBuffers, o: number, order: number, shadow = 1)
   m.transparent = clear;
   m.opacity = o;
   m.depthWrite = !clear;
-  c.depth.visible = clear;
+  m.visible = o > 0.004;
+  c.depth.visible = clear && m.visible;
   c.depth.renderOrder = order;
   c.mesh.renderOrder = order + 1;
 }
@@ -345,14 +346,19 @@ export interface GroundBuffers {
 type Stick = [from: THREE.Vector3, to: THREE.Vector3, radius: number, region: string];
 
 /** Trunk sticks of a frame: one from the ground to a fork per region, one from the fork to each tuft and the heart. */
-function sticksOf(frame: CanopyFrame, p: Params): Stick[] {
-  const groundY = -p.trunk;
+function sticksOf(frame: CanopyFrame, p: Params, pillars = false): Stick[] {
+  const stand = p.stand ?? p.trunk;
+  const groundY = -stand;
   const sticks: Stick[] = [];
   const tuftById = new Map(frame.tufts.map((t) => [t.id, t]));
   for (const r of frame.regions) {
     const c = incircle(r.poly).c;
+    if (pillars) {
+      sticks.push([new THREE.Vector3(c[0], groundY, c[1]), new THREE.Vector3(c[0], -p.skirt, c[1]), 0.7, r.id]);
+      continue;
+    }
     const base = new THREE.Vector3(c[0], groundY, c[1]);
-    const fork = new THREE.Vector3(c[0], groundY + p.trunk * 0.5, c[1]);
+    const fork = new THREE.Vector3(c[0], groundY + stand * 0.5, c[1]);
     sticks.push([base, fork, 0.95, r.id]);
     for (const id of r.tufts) {
       const t = tuftById.get(id);
@@ -375,14 +381,20 @@ export function groundBuffers(frame: CanopyFrame, p: Params, theme: Theme, capac
   shade.position.y = -p.trunk + 0.05;
   shade.receiveShadow = true;
   group.add(shade);
-  const sticks = sticksOf(frame, p);
+  const trunks = trunksOf(frame, p, theme, capacity);
+  group.add(trunks);
+  return { group, trunks };
+}
+
+/** The trunks a canopy stands on; as plain pillars without branches for a floor seen through its veil. */
+export function trunksOf(frame: CanopyFrame, p: Params, theme: Theme, capacity = 0, pillars = false): GroundBuffers["trunks"] {
+  const sticks = sticksOf(frame, p, pillars);
   // The material is white and every stick carries its own colour, so the trunks of single regions can step back.
   const trunks = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.75, 1, 1, 7, 1, true), new THREE.MeshBasicMaterial({ color: "#ffffff" }), Math.max(1, sticks.length, capacity));
   trunks.userData.color = new THREE.Color(theme.trunk);
   trunks.frustumCulled = false;
-  group.add(trunks);
   placeSticks(trunks, sticks);
-  return { group, trunks };
+  return trunks;
 }
 
 /** Moves the trunks to a frame (one step of a morph). Sticks beyond the reserved capacity are left out. */
@@ -532,8 +544,8 @@ export function underBuffers(layout: CanopyLayout, net: RhizomeLayout, theme: Th
 }
 
 /** The routes of the selected node's links: polylines in world space drawn as thin tubes. */
-export function routeBuffers(routes: [number, number, number][][], color: string): THREE.Group {
+export function routeBuffers(routes: [number, number, number][][], color: string, radius = 0.42): THREE.Group {
   const segments: [THREE.Vector3, THREE.Vector3, number][] = [];
-  for (const pts of routes) for (let i = 0; i + 1 < pts.length; i++) segments.push([new THREE.Vector3(...pts[i]!), new THREE.Vector3(...pts[i + 1]!), 0.42]);
+  for (const pts of routes) for (let i = 0; i + 1 < pts.length; i++) segments.push([new THREE.Vector3(...pts[i]!), new THREE.Vector3(...pts[i + 1]!), radius]);
   return tubes(segments, new THREE.MeshBasicMaterial({ color }));
 }

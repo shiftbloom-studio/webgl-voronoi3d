@@ -24,6 +24,12 @@ export interface Screen {
   width: number;
   height: number;
   inset: Inset;
+  /** While floors turn: how far the floor being left lies above the one that opens, in world units. */
+  rise?: number;
+  /** How far the camera has gone down to the ground, 0..1. */
+  dive?: number;
+  /** Pixels kept free at the bottom once the camera is on the ground (the floor switch sits there). */
+  foot?: number;
 }
 
 export interface Projection {
@@ -51,12 +57,43 @@ export function clampView(v: View, p: Pick<Params, "maxTilt" | "bedRadius">): Vi
   return { azimuth: v.azimuth, tilt, zoom, center };
 }
 
+/** How much of the stack the view shows: 1 at the overview, 0 once the camera is on one floor. */
+export function stackShare(zoom: number): number {
+  const t = Math.min(1, Math.max(0, (zoom - 1) / 0.8));
+  return 1 - t * t * (3 - 2 * t);
+}
+
+const floored = (p: Params) => p.stand !== undefined;
+
+/** The height that lies in the middle of the safe rectangle when the view is not panned. */
+function middle(p: Params, s: Screen, zoom: number): number {
+  // One canopy: canopy and ground together. Floors: the whole stack at the overview, so it stands still while its
+  // floors turn; closer up, the floor being read.
+  let h = -p.trunk / 2;
+  if (floored(p)) {
+    const w = stackShare(zoom);
+    h = (w * ((p.stack ?? 0) - p.trunk)) / 2 + (1 - w) * ((s.rise ?? 0) - p.stand! / 2);
+  }
+  const d = s.dive ?? 0;
+  return d ? h + (-p.trunk - h) * d : h;
+}
+
+/** px per world unit at a zoom: the stack fits at the overview, one floor alone would fit closer up, the ground alone below. */
+function scaleAt(p: Params, s: Screen, tilt: number, zoom: number): number {
+  const safe = safeRect(s);
+  const size = { width: safe.w, height: safe.h };
+  let f = fitZoom(size, tilt, p);
+  if (floored(p)) f += (1 - stackShare(zoom)) * (fitZoom(size, tilt, { bedRadius: p.bedRadius, trunk: p.stand! }) - f);
+  const d = s.dive ?? 0;
+  if (d) f += d * (fitZoom({ width: safe.w, height: Math.max(1, safe.h - (s.foot ?? 0)) }, tilt, { bedRadius: p.bedRadius, trunk: 0 }) - f);
+  return f * zoom;
+}
+
 export function projection(v: View, s: Screen, p: Params): Projection {
   const safe = safeRect(s);
-  const z = fitZoom({ width: safe.w, height: safe.h }, v.tilt, p) * v.zoom;
-  // The grove (canopy and ground together) is centred in the safe rectangle; the ground hangs trunk * sin(tilt) below.
+  const z = scaleAt(p, s, v.tilt, v.zoom);
   const ox = safe.x + safe.w / 2 + v.center[0] * z;
-  const oy = safe.y + safe.h / 2 - (p.trunk * Math.sin(v.tilt) * z) / 2 - v.center[1] * z;
+  const oy = safe.y + (safe.h - (s.foot ?? 0) * (s.dive ?? 0)) / 2 + middle(p, s, v.zoom) * Math.sin(v.tilt) * z - v.center[1] * z;
   return { basis: viewBasis(v.azimuth, v.tilt), z, ox, oy };
 }
 
@@ -97,8 +134,8 @@ export function viewOn(v: View, s: Screen, p: Params, x: number, h: number, z: n
   const b = viewBasis(next.azimuth, next.tilt);
   const r = x * b.right[0] + h * b.right[1] + z * b.right[2];
   const u = x * b.up[0] + h * b.up[1] + z * b.up[2];
-  // ox + r*z must be the safe centre: center[0] = -r; oy - u*z likewise, with the ground offset.
-  return clampView({ ...next, center: [-r, -u - (p.trunk * Math.sin(next.tilt)) / 2] }, p);
+  // ox + r*z must be the safe centre: center[0] = -r; oy - u*z likewise, from the height in the middle.
+  return clampView({ ...next, center: [-r, -u + middle(p, { ...s, rise: 0 }, next.zoom) * Math.sin(next.tilt)] }, p);
 }
 
 /**
@@ -108,7 +145,8 @@ export function viewOn(v: View, s: Screen, p: Params, x: number, h: number, z: n
  */
 export function lensZoom(layout: CanopyLayout, r: RegionLayout, at: View, screen: Screen): number {
   const p = layout.params;
-  const fit = lensFit(p, r.poly, r.c);
+  const stand = p.stand ?? p.trunk;
+  const fit = lensFit({ bedRadius: p.bedRadius, trunk: stand }, r.poly, r.c);
   const need = Math.max(1, ...layout.tufts.filter((t) => t.region === r.id && t.label && Number.isFinite(t.labelZoom)).map((t) => t.labelZoom));
   let furthest = fit * LENS_REACH.topics;
   if (layout.tufts.some((t) => t.region === r.id && t.city)) {
@@ -116,11 +154,11 @@ export function lensZoom(layout: CanopyLayout, r: RegionLayout, at: View, screen
     // same whichever way the bed is turned. As the view is now the region often leaves room on screen (a wide
     // screen, a region longer one way than the other): names may take the camera that far.
     const flat = projection({ ...at, zoom: 1, center: [0, 0] }, screen, p);
-    const mid = toScreen(flat, r.c[0], -p.trunk * 0.35, r.c[1]);
+    const mid = toScreen(flat, r.c[0], -stand * 0.35, r.c[1]);
     let w = 1;
     let h = 1;
     for (const q of r.poly) {
-      for (const y of [0, -p.trunk * 0.7]) {
+      for (const y of [0, -stand * 0.7]) {
         const s = toScreen(flat, q[0], y, q[1]);
         w = Math.max(w, Math.abs(s[0] - mid[0]));
         h = Math.max(h, Math.abs(s[1] - mid[1]));

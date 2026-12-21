@@ -5,6 +5,8 @@
 // ?forms=1 one building of each form, ?dense=1 a large district with long names (the hard case for the lens),
 // ?crowded=1 many regions, most of them little more than a long name,
 // ?mixed=1 districts with a few topics each, some with buildings, and notes on the districts themselves,
+// ?floors=1 the city on three floors with many links below it, ?floors=big the large grove on floors with 100,000 links,
+// ?under=runners the hubs as runners instead of the metro,
 // ?notes=long the same notes with labels as long as a sentence.
 
 import { useMemo, useRef, useState } from "react";
@@ -13,13 +15,15 @@ import type { Canopy } from "../src/three/index.js";
 import { createCanopy } from "../src/three/index.js";
 import { Voronoi3D, type Voronoi3DHandle } from "../src/react/index.js";
 import { bigCity, cityGrove, denseCity, formsSheet, mixedCity } from "../test/fixtures/city.js";
+import { flooredCity } from "../test/fixtures/floors.js";
 import { SCOPES, memory } from "../test/fixtures/crowded.js";
 import { grove, groveLinks } from "../test/fixtures/grove.js";
 
 const qs = new URLSearchParams(location.search);
 const seed = Number(qs.get("seed") ?? 7);
 const scale = Number(qs.get("scale") ?? 1);
-const sample = qs.get("forms") === "1" ? formsSheet(seed) : qs.get("crowded") === "1" ? { ...memory(SCOPES), hubs: [] } : qs.get("mixed") === "1" ? mixedCity() : qs.get("dense") === "1" ? denseCity(seed) : qs.get("big") === "1" ? bigCity(seed) : qs.get("city") === "0" ? grove(seed, scale) : cityGrove(seed, scale);
+const floored = qs.get("floors") === "1" ? flooredCity(seed) : qs.get("floors") === "big" ? flooredCity(seed, { big: true, hubs: 400, links: 100_000 }) : null;
+const sample = floored ?? (qs.get("forms") === "1" ? formsSheet(seed) : qs.get("crowded") === "1" ? { ...memory(SCOPES), hubs: [] } : qs.get("mixed") === "1" ? mixedCity() : qs.get("dense") === "1" ? denseCity(seed) : qs.get("big") === "1" ? bigCity(seed) : qs.get("city") === "0" ? grove(seed, scale) : cityGrove(seed, scale));
 // ?notes=long gives every note a label as long as a sentence, as notes in a real memory have.
 const long = qs.get("notes") === "long";
 // Every 14th note was replaced: it lies on the ground as leaf litter.
@@ -27,14 +31,15 @@ const data = {
   ...sample,
   nodes: sample.nodes.map((n, i) => ({ ...n, ...(long ? { label: `${n.label ?? n.id}: what was agreed on it, and what is still open` } : {}), ...(i % 14 === 5 ? { state: "fallen" as const } : {}) })),
 };
-const links = groveLinks(data, seed);
+const links = floored?.links ?? groveLinks(data, seed);
+const underground = qs.get("under") === "runners" ? "runners" : "metro";
 const view = { azimuth: Number(qs.get("az") ?? -35) * (Math.PI / 180), tilt: Number(qs.get("tilt") ?? 46) * (Math.PI / 180) };
 const reducedMotion = qs.get("motion") === "0";
 
 declare global {
   interface Window {
     __data?: typeof data;
-    __canopy?: Pick<Canopy, "checkGuarantees" | "flyTo" | "resetView" | "setView" | "screenOf" | "layout" | "frame" | "view" | "rhizome"> | Voronoi3DHandle;
+    __canopy?: Pick<Canopy, "checkGuarantees" | "flyTo" | "resetView" | "setView" | "screenOf" | "layout" | "frame" | "view" | "rhizome" | "metro" | "floor" | "floors"> | Voronoi3DHandle;
   }
 }
 
@@ -46,6 +51,7 @@ function App() {
   const [selected, setSelected] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [outline, setOutline] = useState(false);
+  const [floor, setFloor] = useState(qs.get("floor"));
   const [depth, setDepth] = useState(Number(qs.get("depth") ?? 0));
   const [time, setTime] = useState(qs.has("time") ? Number(qs.get("time")) : 1);
   // Weighted hits (a Map) let the canopy open where the answers are; ?weights=0 passes plain ids (a Set), which only dims.
@@ -66,6 +72,10 @@ function App() {
         nodes={data.nodes}
         hubs={data.hubs}
         links={links}
+        floors={floored?.floors}
+        floor={floor}
+        onFloorChange={setFloor}
+        underground={underground}
         depth={depth}
         onDepthChange={setDepth}
         time={time >= 1 ? null : time}
@@ -110,7 +120,7 @@ function App() {
 
 const app = document.getElementById("app")!;
 if (qs.get("vanilla") === "1") {
-  const c = createCanopy(app, { regions: data.regions, nodes: data.nodes, hubs: data.hubs, links, view, reducedMotion, focus: qs.get("focus"), depth: Number(qs.get("depth") ?? 0) });
+  const c = createCanopy(app, { regions: data.regions, nodes: data.nodes, hubs: data.hubs, links, floors: floored?.floors, floor: qs.get("floor"), underground, view, reducedMotion, focus: qs.get("focus"), depth: Number(qs.get("depth") ?? 0) });
   window.__canopy = c;
 } else {
   createRoot(app).render(<App />);

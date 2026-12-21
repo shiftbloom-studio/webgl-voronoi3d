@@ -6,8 +6,10 @@
 import { type JSX, type ReactNode, type Ref, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import type { Violation } from "../core/check.js";
 import type { CanopyFrame } from "../core/morph.js";
+import type { FloorsLayout } from "../core/floors.js";
+import type { MetroLayout } from "../core/metro.js";
 import type { RhizomeLayout } from "../core/rhizome.js";
-import type { CanopyLayout, HubInput, Inset, LinkInput, Measure, NodeInput, Params, RegionInput } from "../core/types.js";
+import type { CanopyLayout, FloorInput, HubInput, Inset, LinkInput, Measure, NodeInput, Params, RegionInput } from "../core/types.js";
 import { type Canopy, type CanopyHit, type Highlight, createCanopy } from "../three/canopy.js";
 import type { Strings, Theme, ThemeInput } from "../three/theme.js";
 import type { View } from "../three/view.js";
@@ -27,6 +29,11 @@ export interface Voronoi3DHandle {
   /** What is drawn right now: mid-morph the frame on its way, else the layout as a frame. */
   readonly frame: CanopyFrame | null;
   readonly rhizome: RhizomeLayout | null;
+  /** The metro below ground; null when `underground` is "runners". */
+  readonly metro: MetroLayout | null;
+  /** The floor being read, and every floor's layout; null without floors. */
+  readonly floor: string | null;
+  readonly floors: FloorsLayout | null;
 }
 
 export interface Voronoi3DProps {
@@ -34,6 +41,16 @@ export interface Voronoi3DProps {
   nodes: NodeInput[];
   hubs?: HubInput[];
   links?: LinkInput[];
+  /** Floors, from the lowest to the highest; nodes name theirs with `floor`. */
+  floors?: FloorInput[];
+  /** The floor being read, by id. */
+  floor?: string | null;
+  defaultFloor?: string | null;
+  onFloorChange?: (id: string) => void;
+  /** Below ground: "metro" (default) or "runners". */
+  underground?: "metro" | "runners";
+  /** Metro: how many hubs get a line of their own. Default 14. */
+  metroLines?: number;
   selected?: string | null;
   defaultSelected?: string | null;
   onSelect?: (hit: CanopyHit | null) => void;
@@ -90,6 +107,11 @@ export function Voronoi3D(props: Voronoi3DProps): JSX.Element {
       nodes: p.nodes,
       hubs: p.hubs,
       links: p.links,
+      floors: p.floors,
+      floor: p.floor !== undefined ? p.floor : (p.defaultFloor ?? null),
+      underground: p.underground,
+      metroLines: p.metroLines,
+      onFloorChange: (id) => latest.current.onFloorChange?.(id),
       selected: p.selected !== undefined ? p.selected : (p.defaultSelected ?? null),
       focus: p.focus !== undefined ? p.focus : (p.defaultFocus ?? null),
       highlight: p.highlight ?? null,
@@ -123,6 +145,9 @@ export function Voronoi3D(props: Voronoi3DProps): JSX.Element {
       nodes: props.nodes,
       hubs: props.hubs,
       links: props.links,
+      floors: props.floors,
+      underground: props.underground,
+      metroLines: props.metroLines,
       highlight: props.highlight ?? null,
       time: props.time ?? null,
       inset: props.inset,
@@ -133,6 +158,7 @@ export function Voronoi3D(props: Voronoi3DProps): JSX.Element {
       measure: props.measure,
       params: props.params,
       ...(props.selected !== undefined ? { selected: props.selected } : {}),
+      ...(props.floor !== undefined ? { floor: props.floor } : {}),
       ...(props.focus !== undefined ? { focus: props.focus } : {}),
       ...(props.depth !== undefined ? { depth: props.depth } : {}),
       ...(props.view ? { view: props.view } : {}),
@@ -155,6 +181,15 @@ export function Voronoi3D(props: Voronoi3DProps): JSX.Element {
       },
       get layout() {
         return canopy.current?.layout ?? null;
+      },
+      get metro() {
+        return canopy.current?.metro ?? null;
+      },
+      get floor() {
+        return canopy.current?.floor ?? null;
+      },
+      get floors() {
+        return canopy.current?.floors ?? null;
       },
       get rhizome() {
         return canopy.current?.rhizome ?? null;
