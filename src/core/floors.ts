@@ -63,7 +63,8 @@ function widestCaptions(regions: RegionInput[], floors: FloorInput[], measure: M
     if (r.parent) return r;
     const all = [r.caption, ...floors.map((f) => f.captions?.[r.id])].filter((c): c is string => Boolean(c));
     if (all.length < 2) return all.length ? { ...r, caption: all[0]! } : r;
-    const wide = all.map((c) => ({ c, m: measure(c, "caption") })).reduce((a, b) => (b.m.height > a.m.height || (b.m.height === a.m.height && b.m.width > a.m.width) ? b : a));
+    const sized = all.map((c) => ({ c, m: measure(c, "caption") }));
+    const wide = sized.reduce((a, b) => (b.m.height > a.m.height || (b.m.height === a.m.height && b.m.width > a.m.width) ? b : a), sized[0]!);
     return { ...r, caption: wide.c };
   });
   widest.set(regions, { floors, measure, out });

@@ -132,7 +132,7 @@ export function metroBuffers(layout: CanopyLayout, net: MetroLayout, theme: Them
     r,
     colors,
     paint(lit, depth, veil = 0) {
-      const key = `${depth.toFixed(3)}|${veil.toFixed(3)}|${lit ? [...lit].sort().join("\u0000") : "*"}`;
+      const key = `${depth.toFixed(3)}|${veil.toFixed(3)}|${lit ? net.lines.map((l) => (lit.has(l.id) ? 1 : 0)).join("") : "*"}`;
       if (key === done) return;
       done = key;
       // Seen from above, through the gaps, the map stays a hint, and more so around an open lens.

@@ -448,13 +448,15 @@ const turnOf = (a: number, b: number) => {
 function tour(ids: number[], stops: readonly Stop[]): number[] {
   if (ids.length < 3) return [...ids].sort((a, b) => a - b);
   const d = (a: number, b: number) => Math.hypot(stops[a]!.want[0] - stops[b]!.want[0], stops[a]!.want[1] - stops[b]!.want[1]);
-  const left = new Set([...ids].sort((a, b) => a - b));
-  let cur = [...left].reduce((a, b) => (Math.hypot(...stops[b]!.want) > Math.hypot(...stops[a]!.want) + 1e-9 ? b : a));
+  const sorted = [...ids].sort((a, b) => a - b);
+  const left = new Set(sorted);
+  let cur = sorted.reduce((a, b) => (Math.hypot(...stops[b]!.want) > Math.hypot(...stops[a]!.want) + 1e-9 ? b : a), sorted[0]!);
   const out = [cur];
   left.delete(cur);
   while (left.size) {
     const from = cur;
-    cur = [...left].reduce((a, b) => (d(from, b) < d(from, a) - 1e-9 ? b : a));
+    const rest = [...left];
+    cur = rest.reduce((a, b) => (d(from, b) < d(from, a) - 1e-9 ? b : a), rest[0]!);
     out.push(cur);
     left.delete(cur);
   }
