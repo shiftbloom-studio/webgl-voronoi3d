@@ -26,4 +26,14 @@ describe("the places of an earlier visit", () => {
     expect(moved(first, lay(null))).toBeGreaterThan(0.4);
     expect(checkGuarantees(kept, undefined, nodes.length)).toEqual([]);
   });
+
+  it("lay a sound map from stored places that are broken", () => {
+    const { regions, nodes } = grove(7);
+    const heap = Object.fromEntries(regions.map((r) => [r.id, [10, 10]]));
+    const torn = Object.fromEntries(regions.map((r, i) => [r.id, [null, ["12", "30"], [null, null], {}, "x"][i % 5]]));
+    for (const sites of [heap, torn]) {
+      const layout = layoutCanopy({ regions, nodes }, { width: 1600, height: 1000 }, measure, { previous: { sites: sites as unknown as CanopyLayout["sites"] } });
+      expect(checkGuarantees(layout, undefined, nodes.length)).toEqual([]);
+    }
+  });
 });

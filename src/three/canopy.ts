@@ -404,8 +404,9 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
         areaBoost,
         // Seeded from where the canopy is now, not from the old target: a running morph's cells then keep their
         // order and do not pass through each other on the way to the new target.
-        // The first layout starts from the places of the last visit.
-        previous: before ?? (opts.sites ? { sites: places } : null),
+        // With kept places an overview always starts from them, also after a lens the page opened in or notes that
+        // loaded while a lens was open: a lens pushes the other regions aside, and that is not to be kept.
+        previous: opts.sites && (plain || !before) ? { sites: places } : before,
         params: opts.params,
         more: strings.more,
         rest: strings.rest,

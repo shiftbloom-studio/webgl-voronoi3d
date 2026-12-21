@@ -306,7 +306,9 @@ function layoutWith(input: { regions: RegionInput[]; nodes: NodeInput[] }, viewp
     for (const i of order) {
       const prev = fresh ? undefined : previousSites[top[i]!.input.id];
       if (top[i]!.input.pin) sites[i] = [0, 0];
-      else if (prev && Math.hypot(prev[0], prev[1]) < p.bedRadius * 0.98) sites[i] = [prev[0], prev[1]];
+      // Two regions on one spot would never come apart, so the second counts as new; so does one whose place is no pair of numbers.
+      else if (prev && Number.isFinite(prev[0]) && Number.isFinite(prev[1]) && Math.hypot(prev[0], prev[1]) < p.bedRadius * 0.98 && taken.every((t) => Math.hypot(t[0] - prev[0], t[1] - prev[1]) > p.bedRadius * 0.001))
+        sites[i] = [prev[0], prev[1]];
       else continue;
       taken.push(sites[i]!);
     }
