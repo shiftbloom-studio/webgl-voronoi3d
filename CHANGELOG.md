@@ -1,5 +1,11 @@
 # @shiftbloom-studio/webgl-voronoi3d
 
+## 0.6.0
+
+### Minor Changes
+
+- 7e91d11: Regions can keep their place from one visit to the next. `onSitesChange` hands you the places of the overview, and passing them back as `sites` starts the next one from there, so a region is found where it was, also when sizes changed or a region joined. Without `sites` nothing changes.
+
 ## 0.5.0
 
 ### Minor Changes
