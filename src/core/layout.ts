@@ -17,6 +17,7 @@ export const DEFAULT_PARAMS: Params = {
   gapRegion: 3.2,
   gapTuft: 1,
   trunk: 34,
+  floorHeight: 30,
   skirt: 2.6,
   focusZoom: 3.6,
   focusShare: 0.46,
@@ -636,13 +637,13 @@ function layoutWith(input: { regions: RegionInput[]; nodes: NodeInput[] }, viewp
   return { layout: { params: p, viewport, bed, regions, tufts, buildings, sites, weights, nodeRegion, focus: options.focus ?? null, areaError: solved.err }, crowded };
 }
 
-interface PendingTuft extends TuftLayout {
+export interface PendingTuft extends TuftLayout {
   nodes: NodeInput[];
   pitch: number;
   slots: ReturnType<typeof fitPitch>["slots"];
 }
 
-function makeTuft(
+export function makeTuft(
   id: string,
   region: string,
   label: string,
@@ -685,7 +686,7 @@ function makeTuft(
   return { id, region, label, poly, crown: cr, labelZoom, labelSize, tableRadius, leaves: [], nodes: sorted, pitch, slots };
 }
 
-interface PendingBuilding extends BuildingLayout {
+export interface PendingBuilding extends BuildingLayout {
   nodes: NodeInput[];
   pitch: number;
   slots: BlockSlot[];
@@ -837,15 +838,15 @@ function makeQuarter(
   return { tuft, buildings, moved };
 }
 
-/** Leaves have one size across the canopy (the median pitch); a crown tighter than that gets smaller ones. */
-function placeLeaves(tufts: TuftLayout[], buildings: BuildingLayout[], p: Params) {
+/** Leaves have one size across the canopy (the median pitch, or `most` when that is less); a crown tighter than that gets smaller ones. */
+export function placeLeaves(tufts: TuftLayout[], buildings: BuildingLayout[], p: Params, most: number = Infinity): void {
   const pending = tufts as PendingTuft[];
   const blocks = buildings as PendingBuilding[];
   const pitches = (pending.some((t) => t.nodes.length) ? pending : blocks)
     .filter((t) => t.nodes.length)
     .map((t) => t.pitch)
     .sort((a, b) => a - b);
-  const median = pitches[Math.floor(pitches.length / 2)] ?? 1;
+  const median = Math.min(most, pitches[Math.floor(pitches.length / 2)] ?? 1);
   for (const b of blocks) {
     const own = Math.min(b.pitch, median * 1.7);
     b.leaves = b.nodes

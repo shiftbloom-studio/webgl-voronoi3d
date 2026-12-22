@@ -8,10 +8,12 @@ import { fitZoom } from "../core/camera.js";
 import { type Violation, checkFrame, checkGuarantees, leafRing, titleScale } from "../core/check.js";
 import { type Vec2, contains, polyArea } from "../core/geometry.js";
 import { LENS_LIST, LENS_ZOOM, layoutCanopy, regionNeighbours, resolveParams } from "../core/layout.js";
+import { type FloorsLayout, layoutFloors } from "../core/floors.js";
+import { type MetroLayout, routeMetro } from "../core/metro.js";
 import { type CanopyFrame, frameOf, interpolateLayout, layoutAt } from "../core/morph.js";
 import { MORPH, bloomEase, regrowOf, searchBoost } from "../core/motion.js";
 import { type CorridorGraph, type RhizomeLayout, corridorGraph, routeRhizome } from "../core/rhizome.js";
-import type { BuildingLayout, CanopyLayout, HubInput, Inset, LeafLayout, LinkInput, Measure, NodeInput, Params, RegionInput, TuftLayout } from "../core/types.js";
+import type { BuildingLayout, CanopyLayout, FloorInput, HubInput, Inset, LeafLayout, LinkInput, Measure, NodeInput, Params, RegionInput, TuftLayout } from "../core/types.js";
 import { OutlineTree, type TreeItem } from "./a11y.js";
 import {
   type CrownBuffers,
@@ -32,8 +34,10 @@ import {
   RIM_LIFT,
   samePlaces,
 } from "./mesh.js";
+import { type MetroBuffers, metroBuffers } from "./metro.js";
+import { type Veil, placeVeil, veilBuffers } from "./stack.js";
 import { DEFAULT_STRINGS, type Strings, type ThemeInput, canvasMeasure, resolveTheme, titleLines } from "./theme.js";
-import { DEFAULT_VIEW, type Projection, type Screen, type View, clampView, lensZoom, projection, safeRect, toPlan, toScreen, viewOn, zoomAt } from "./view.js";
+import { DEFAULT_VIEW, type Projection, type Screen, type View, clampView, lensZoom, projection, safeRect, stackShare, toPlan, toScreen, viewOn, zoomAt } from "./view.js";
 
 export interface CanopyHit {
   type: "node" | "region" | "hub" | "building";
@@ -51,6 +55,20 @@ export interface CanopyOptions {
   nodes: NodeInput[];
   hubs?: HubInput[];
   links?: LinkInput[];
+  /**
+   * Floors, from the lowest to the highest. Every floor is a canopy of its own on the same plan, holding the nodes
+   * that name it (`NodeInput.floor`). One floor is solid, the others are a veil. Without floors there is one canopy.
+   */
+  floors?: FloorInput[];
+  /** The floor being read, by id. Default: the lowest. */
+  floor?: string | null;
+  /**
+   * What is drawn below ground. "metro" (default with `hubs` or `floors`): hubs as metro lines, thickness by links, everything else added
+   * up in the tunnels. "runners": hubs as dots on the corridors between regions, with one runner to each region.
+   */
+  underground?: "metro" | "runners";
+  /** Metro: how many hubs get a line of their own, heaviest first. Default 14. */
+  metroLines?: number;
   selected?: string | null;
   /** The lens: a top-level region id, or null for the overview. */
   focus?: string | null;
@@ -80,6 +98,8 @@ export interface CanopyOptions {
   onSitesChange?: (sites: Record<string, Vec2>) => void;
   onSelect?: (hit: CanopyHit | null) => void;
   onFocusChange?: (id: string | null) => void;
+  /** Another floor was opened from inside (its tag, a click on its veil, Page Up and Page Down). */
+  onFloorChange?: (id: string) => void;
   /** The depth dial moved from inside (the `d` key). */
   onDepthChange?: (depth: number) => void;
   onViewChange?: (view: View) => void;
@@ -96,6 +116,12 @@ export interface Canopy {
   setView(view: Partial<View>, animate?: boolean): void;
   flyTo(id: string): void;
   resetView(): void;
+  /** The floor being read; null without floors. */
+  readonly floor: string | null;
+  /** Every floor's layout on the shared plan; null without floors. `layout` is that of the floor being read. */
+  readonly floors: FloorsLayout | null;
+  /** The metro below ground; null when `underground` is "runners". */
+  readonly metro: MetroLayout | null;
   /** Where the hubs went: placed on corridor junctions, or dropped when none was free. */
   readonly rhizome: RhizomeLayout | null;
   /** The guarantee check over a sweep of permitted views for the current layout: [] when nothing can hide anything. */
@@ -110,6 +136,8 @@ const DIM = 0.78;
 /** The lens: opacity of the other regions' veil, and how far their trunks and branches go toward the colour of the ground. */
 const VEIL = 0.4;
 const QUIET = 0.82;
+/** Floors: opacity of a floor that is not being read. */
+const FLOOR_VEIL = 0.42;
 
 export function createCanopy(container: HTMLElement, initial: CanopyOptions): Canopy {
   let opts: CanopyOptions = { ...initial };
@@ -153,8 +181,18 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
   ring.setAttribute("fill", "none");
   ring.setAttribute("stroke-width", "2");
   ring.setAttribute("stroke-linejoin", "round");
-  svg.appendChild(ring);
+  const leaders = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  leaders.setAttribute("fill", "none");
+  leaders.setAttribute("stroke-width", "1");
+  leaders.setAttribute("stroke-opacity", "0.35");
+  svg.append(leaders, ring);
   root.appendChild(svg);
+
+  // The floor switch: a tag beside every floor, and one for what is below ground.
+  const tags = document.createElement("div");
+  tags.setAttribute("role", "group");
+  tags.style.cssText = "position:absolute;inset:0;pointer-events:none;overflow:hidden";
+  root.appendChild(tags);
 
   const live = document.createElement("div");
   live.setAttribute("aria-live", "polite");
@@ -231,6 +269,22 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
   let rhizome: RhizomeLayout | null = null;
   let corridors: CorridorGraph | null = null;
   let under: UnderBuffers | null = null;
+  let metro: MetroLayout | null = null;
+  let metroMade: unknown[] = [];
+  let rails: MetroBuffers | null = null;
+  // Without hubs and floors there is nothing to ride: below ground stays as it was before the metro.
+  const isMetro = () => (opts.underground ?? (opts.hubs?.length || opts.floors?.length ? "metro" : "runners")) === "metro";
+
+  // Floors: `level` is the floor being read, `shownLevel` follows it while the floors turn.
+  let floors: FloorsLayout | null = null;
+  let level = 0;
+  let shownLevel = 0;
+  let veils: Veil[] = [];
+  let veilsOf: FloorsLayout | null = null;
+  let hoverFloor: number | null = null;
+  const floorIndex = (id: string | null | undefined) => Math.max(0, (opts.floors ?? []).findIndex((f) => f.id === id));
+  /** How solid the floor being read is: it comes out of its veil as the floors turn. */
+  const solid = () => (floors ? FLOOR_VEIL + (1 - FLOOR_VEIL) * Math.max(0, 1 - Math.abs(shownLevel - level)) : 1);
   let routes: THREE.Group | null = null;
   // The lens: the focused region stays solid while the others turn into a veil, roots run from its trunk to
   // the hubs it shares, and its heart lists its most important notes.
@@ -257,7 +311,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
 
   interface Label {
     el: HTMLDivElement;
-    kind: "title" | "topic" | "building" | "hub";
+    kind: "title" | "topic" | "building" | "hub" | "station";
     id: string;
     /** Topic and building names: the tuft they belong to. */
     tuft?: string;
@@ -274,6 +328,9 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     dot?: number;
     weight?: number;
     side?: number;
+    /** Metro: the points the label may stand at, with the directions (on the ground) in which tracks leave them. */
+    spots?: { at: [number, number, number]; busy: Vec2[] }[];
+    spot?: number;
     size: { width: number; height: number };
     room: number;
     need: number;
@@ -288,7 +345,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
   }
   let labels: Label[] = [];
   /** The overview as it was laid out last, and what it was laid out from. */
-  let overview: { layout: CanopyLayout; made: unknown[] } | null = null;
+  let overview: { layout: CanopyLayout; made: unknown[]; floors: FloorsLayout | null } | null = null;
   /** Regions of the layout a running morph comes from that the new one does not draw. */
   let leaving: CanopyLayout["regions"] = [];
   /** The layout a running morph comes from: a title that is cut short there and whole where the morph goes starts short. */
@@ -340,6 +397,11 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
       depth = settle(depth, depthTarget);
       applyDepth();
     }
+    if (shownLevel !== level) {
+      shownLevel = settle(shownLevel, level);
+      if (Math.abs(shownLevel - level) < 0.004) shownLevel = level;
+      applyDepth();
+    }
     if (morph) morphStep(now);
     if (veil !== veilTarget) {
       veil = settle(veil, veilTarget);
@@ -348,11 +410,14 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     }
     draw();
     const moving = veil !== veilTarget || view.azimuth !== target.azimuth || view.tilt !== target.tilt || view.zoom !== target.zoom || view.center[0] !== target.center[0] || view.center[1] !== target.center[1];
-    if (moving || morph || depth !== depthTarget) schedule();
+    if (moving || morph || depth !== depthTarget || shownLevel !== level) schedule();
     else last = 0;
   }
 
   function currentProjection(): Projection {
+    screen.rise = floors ? (shownLevel - level) * params().floorHeight : 0;
+    screen.foot = floors ? 8 + 46 * tagRows : 0;
+    screen.dive = isMetro() ? depth * depth * (3 - 2 * depth) : 0;
     return projection(view, screen, params());
   }
 
@@ -375,7 +440,9 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     camera.lookAt(T);
     camera.updateProjectionMatrix();
     camera.updateMatrixWorld();
+    placeVeils();
     renderer.render(scene, camera);
+    placeTags(pr);
     placeLabels(pr);
     drawRing(pr);
   }
@@ -396,10 +463,13 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     // The overview is laid out once for what it is made of. Closing the lens goes back to that layout, every
     // region where it was: laid out again from where the lens left the cells, it would be another overview.
     const plain = !focus && !hits && !areaBoost;
-    const made = [opts.regions, opts.nodes, screen.width, screen.height, screen.inset.top, screen.inset.right, screen.inset.bottom, screen.inset.left, measure, opts.params, strings.more, strings.rest];
-    if (plain && overview && overview.made.every((x, i) => x === made[i])) layout = overview.layout;
+    const made = [opts.regions, opts.nodes, screen.width, screen.height, screen.inset.top, screen.inset.right, screen.inset.bottom, screen.inset.left, measure, opts.params, strings.more, strings.rest, opts.floors];
+    level = opts.floors?.length ? floorIndex(opts.floor) : 0;
+    if (!morph && !layout) shownLevel = level;
+    if (plain && overview && overview.made.every((x, i) => x === made[i])) [layout, floors] = [overview.floors?.floors[level] ?? overview.layout, overview.floors];
     else {
-      layout = layoutCanopy({ regions, nodes: opts.nodes }, { width: screen.width, height: screen.height, inset: screen.inset }, measure, {
+      const viewport = { width: screen.width, height: screen.height, inset: screen.inset };
+      const options = {
         focus,
         areaBoost,
         // Seeded from where the canopy is now, not from the old target: a running morph's cells then keep their
@@ -410,9 +480,11 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
         params: opts.params,
         more: strings.more,
         rest: strings.rest,
-      });
+      };
+      floors = opts.floors?.length ? layoutFloors({ regions, nodes: opts.nodes, floors: opts.floors }, viewport, measure, options) : null;
+      layout = floors ? floors.floors[level]! : layoutCanopy({ regions, nodes: opts.nodes }, viewport, measure, options);
       if (plain) {
-        overview = { layout, made };
+        overview = { layout, made, floors };
         places = { ...places, ...layout.sites };
         opts.onSitesChange?.(places);
       }
@@ -444,11 +516,12 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     if (overview && overview.made[1] === old) overview.made[1] = opts.nodes;
     // A leaf that gains or loses its rim needs another set of instances: the leaves are built again, on the same layout.
     if (rimmed(old) !== rimmed(opts.nodes)) {
+      veilsOf = null;
       if (morph) relayout();
       else build();
       return;
     }
-    for (const set of [leaves, morph?.old]) {
+    for (const set of [leaves, morph?.old, ...veils.map((v) => v.leaves)]) {
       if (!set) continue;
       for (const ref of set.refs.values()) {
         const n = nodes.get(ref.node.id);
@@ -458,6 +531,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
         if (ref.rim && n.rim) ref.rim.color.set(n.rim);
       }
     }
+    paintVeils();
     paintLeaves();
   }
 
@@ -490,6 +564,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
    */
   function showBelow(on: boolean) {
     if (under) under.group.visible = on;
+    if (rails) rails.group.visible = on;
     if (routes) routes.visible = on;
   }
 
@@ -545,6 +620,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     lensCrown = null;
     lensGone = null;
     lensRoots = null;
+    const veiledBefore = veil;
     const at = start ?? frameOf(layout);
     crowns = crownBuffers(at, layout.params, theme);
     const reach = layout.params.bedRadius * 1.3;
@@ -558,21 +634,276 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     for (const m of Object.values(leaves.meshes)) world.add(m);
     ground = groundBuffers(at, layout.params, theme, trunkCapacity);
     world.add(ground.group);
-    rhizome = routeRhizome(layout, opts.hubs ?? []);
+    rhizome = null;
     corridors = corridorGraph(layout);
-    under = underBuffers(layout, rhizome, theme);
+    if (isMetro()) {
+      under = underBuffers(layout, { hubs: [], strands: [], roots: [], runners: [], dropped: [] }, theme);
+      buildMetro();
+    } else {
+      metro = rails = null;
+      under = underBuffers(layout, runners(), theme);
+    }
     world.add(under.group);
+    buildVeils();
     routes = null;
     buildRoutes();
     scene.add(world);
     buildLabels();
-    if (!start) buildLens();
+    buildTags();
+    if (!start) {
+      buildLens();
+      // Another floor under an open lens: the veil is there already.
+      if (lensCrown && veiledBefore > 0.5) veil = veiledBefore;
+    }
     applyDepth();
     // New labels start in place, not stacked at the corner until the next frame.
     placeLabels(currentProjection());
     tree.update(layout, nodes, opts.hubs ?? []);
     paintLeaves();
     schedule();
+  }
+
+  /** Hubs on the corridors (underground "runners"). In the metro nothing draws them; they are placed when asked for. */
+  function runners(): RhizomeLayout {
+    return (rhizome ??= routeRhizome(layout!, opts.hubs ?? []));
+  }
+
+  /** Builds the scene again on the same layout. A morph that is still running goes straight to its end first. */
+  function rebuild() {
+    endMorph();
+    build();
+  }
+
+  /** The metro of the shared plan: the same on every floor, laid out once for what it is made of. */
+  function buildMetro() {
+    if (!layout || !world || !under) return;
+    if (rails) {
+      rails.group.removeFromParent();
+      disposeObject(rails.group);
+    }
+    const hubs = opts.hubs ?? [];
+    const chosen = selected && hubs.some((h) => h.id === selected) ? selected : null;
+    const plan = floors?.plan ?? layout;
+    const made = [plan, hubs, opts.links, opts.metroLines];
+    // A line that is on the map already needs no other map when its hub is selected.
+    if (!metro || !made.every((x, i) => x === metroMade[i]) || (chosen && metro.bundled.includes(chosen))) {
+      metro = routeMetro(plan, hubs, opts.links, { maxLines: opts.metroLines, always: chosen ? [chosen] : [] });
+      metroMade = made;
+    }
+    const net = metro;
+    rails = metroBuffers(layout, net, theme, new Map(hubs.flatMap((h) => (h.color ? [[h.id, h.color] as const] : []))));
+    rails.group.visible = !morph;
+    world.add(rails.group);
+    const at = new Map(net.stations.map((s) => [s.id, s]));
+    const { y, r } = rails;
+    // A line is named at one of its stations; the end of the line comes first.
+    under.hubs = net.lines.map((l) => {
+      const s = at.get(l.stations[0]!)!;
+      return { id: l.id, at: [s.at[0], y, s.at[1]] as [number, number, number], r };
+    });
+  }
+
+  function buildVeils() {
+    if (!world) return;
+    if (veilsOf !== floors || !floors) {
+      for (const v of veils) {
+        v.group.removeFromParent();
+        disposeObject(v.group);
+      }
+      veils = floors ? veilBuffers(floors, nodes, theme) : [];
+      veilsOf = floors;
+      paintVeils();
+    }
+    for (const v of veils) scene.add(v.group);
+  }
+
+  /** Every frame: where the veils are, and how much of them shows. They go as the camera moves in on one floor, in the lens, and below ground. */
+  function placeVeils() {
+    if (!veils.length) return;
+    const near = stackShare(view.zoom);
+    const h = params().floorHeight;
+    veils.forEach((v, i) => {
+      const here = Math.max(0, 1 - Math.abs(i - shownLevel));
+      const rest = (FLOOR_VEIL + (hoverFloor === i ? 0.22 : 0)) * near * (morph ? 0.6 : 1);
+      placeVeil(v, i, i - level, h, (rest + (1 - rest) * here) * (1 - depth) * (1 - veil), theme.ground);
+    });
+  }
+
+  /** Search and time reach every floor: on a veil too, only hits keep their colour and only what has grown shows. */
+  function paintVeils() {
+    const hl = opts.highlight;
+    const c = new THREE.Color();
+    const none = new THREE.Matrix4().makeScale(0, 0, 0);
+    for (const { leaves: set } of veils) {
+      for (const ref of set.refs.values()) {
+        const mesh = set.meshes[ref.mesh]!;
+        const dim = (hl && !hl.has(ref.node.id)) || ref.node.state === "muted" ? DIM : 0;
+        mesh.setColorAt(ref.index, c.copy(ref.color).lerp(ref.tone, dim));
+        mesh.setMatrixAt(ref.index, grown(ref.node) ? ref.base : none);
+        if (!ref.rim) continue;
+        const rim = set.meshes[ref.rim.mesh]!;
+        rim.setColorAt(ref.rim.index, c.copy(ref.rim.color).lerp(ref.tone, dim));
+        rim.setMatrixAt(ref.rim.index, grown(ref.node) ? ref.base : none);
+      }
+      for (const m of Object.values(set.meshes)) {
+        m.instanceMatrix.needsUpdate = true;
+        if (m.instanceColor) m.instanceColor.needsUpdate = true;
+      }
+    }
+  }
+
+  /** Opens another floor. Nothing moves on the plan: an open lens stays open on the same region. */
+  function setFloor(index: number, tell = true) {
+    if (!floors || !layout || index === level || !floors.floors[index]) return;
+    endMorph();
+    level = index;
+    opts.floor = opts.floors![index]!.id;
+    layout = floors.floors[index]!;
+    if (reduced()) shownLevel = level;
+    hoverFloor = null;
+    hover = null;
+    opts.onHover?.(null, null);
+    build();
+    const f = opts.floors![index]!;
+    live.textContent = strings.floorSummary(f.label, Object.keys(layout.nodeRegion).length);
+    if (tell) opts.onFloorChange?.(f.id);
+  }
+
+  interface Tag {
+    el: HTMLButtonElement;
+    /** Index of the floor, or -1 for below ground. */
+    floor: number;
+    width: number;
+  }
+  let tagList: Tag[] = [];
+
+  function buildTags() {
+    const hadFocus = tagList.findIndex((t) => t.el === document.activeElement);
+    tags.textContent = "";
+    tagList = [];
+    tags.setAttribute("aria-label", strings.floors);
+    tags.style.display = floors ? "" : "none";
+    if (!floors || !opts.floors?.length) return;
+    const hl = opts.highlight;
+    const hits = floors.floors.map(() => 0);
+    if (hl) for (const id of hl.keys()) if (floors.floorOf.has(id)) hits[floors.floorOf.get(id)!]!++;
+    const add = (floor: number, label: string, caption: string) => {
+      const el = document.createElement("button");
+      el.type = "button";
+      const on = floor < 0 ? depthTarget > 0.5 : floor === level && depthTarget <= 0.5;
+      el.setAttribute("aria-pressed", String(on));
+      if (floor >= 0) el.dataset.floor = opts.floors![floor]!.id;
+      else el.dataset.below = "";
+      el.style.cssText = `position:absolute;left:0;top:0;pointer-events:auto;cursor:pointer;border:0;border-radius:8px;padding:5px 10px;text-align:left;white-space:nowrap;will-change:transform;color:${on ? theme.paper : theme.ink};background:${on ? theme.ink : theme.paper}`;
+      const b = document.createElement("span");
+      b.textContent = label;
+      b.style.cssText = `display:block;font:${theme.fonts.title};font-size:14px;line-height:18px`;
+      const s = document.createElement("span");
+      s.textContent = caption;
+      s.style.cssText = `display:block;font:${theme.fonts.caption};line-height:14px;opacity:.8`;
+      el.append(b, s);
+      el.addEventListener("click", () => {
+        if (floor < 0) setDepth(1);
+        else {
+          if (depthTarget > 0.5) setDepth(0);
+          setFloor(floor);
+        }
+        buildTags();
+      });
+      el.addEventListener("pointerenter", () => {
+        hoverFloor = floor >= 0 && floor !== level ? floor : null;
+        schedule();
+      });
+      el.addEventListener("pointerleave", () => {
+        hoverFloor = null;
+        schedule();
+      });
+      tags.appendChild(el);
+      tagList.push({ el, floor, width: el.offsetWidth });
+    };
+    for (let i = opts.floors.length - 1; i >= 0; i--) {
+      const f = opts.floors[i]!;
+      add(i, f.label, hl ? strings.hits(hits[i]!) : (f.caption ?? String(Object.keys(floors.floors[i]!.nodeRegion).length)));
+    }
+    if (opts.hubs?.length) add(-1, strings.belowGround, strings.linkCount(opts.links?.length ?? 0));
+    if (hadFocus >= 0) tagList[hadFocus]?.el.focus({ preventScroll: true });
+  }
+
+  /** Room the tags take on screen, for the labels to keep clear of. */
+  let tagRects: Rect[] = [];
+  /** Rows the tags take at the bottom: more than one where the screen is too narrow for all of them side by side. */
+  let tagRows = 1;
+
+  /** The tags stand left of the stack, each at the height of its floor with a line to its edge; in a row at the bottom where there is no room. */
+  function placeTags(pr: Projection) {
+    tagRects = [];
+    leaders.setAttribute("d", "");
+    if (!tagList.length) return;
+    leaders.setAttribute("stroke", theme.ink);
+    const safe = safeRect(screen);
+    const p = params();
+    const h = 42;
+    const wide = Math.max(...tagList.map((t) => t.width));
+    const b = pr.basis;
+    const R = p.bedRadius;
+    // The side of the bed as it is at the overview: the tags keep their place while the camera moves in.
+    const flat = projection({ ...view, zoom: 1, center: [0, 0] }, screen, p);
+    const edgeOf = (t: Tag) => toScreen(flat, -R * b.right[0], t.floor < 0 ? -p.trunk : (t.floor - level) * p.floorHeight, -R * b.right[2]);
+    const edge = edgeOf(tagList[0]!)[0];
+    if (edge - safe.x < wide + 30) {
+      const length = (row: Tag[]) => row.reduce((s, t) => s + t.width + 4, -4);
+      const rows: Tag[][] = [[]];
+      for (const t of tagList) {
+        const row = rows[rows.length - 1]!;
+        if (row.length && length([...row, t]) > safe.w - 12) rows.push([t]);
+        else row.push(t);
+      }
+      rows.forEach((row, i) => {
+        let x = Math.max(safe.x + 6, safe.x + (safe.w - length(row)) / 2);
+        const y = safe.y + safe.h - (rows.length - i) * (h + 4) - 2;
+        for (const t of row) {
+          t.el.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
+          tagRects.push([x, y, x + t.width, y + h]);
+          x += t.width + 4;
+        }
+      });
+      if (tagRows !== rows.length) {
+        tagRows = rows.length;
+        schedule();
+      }
+      return;
+    }
+    tagRows = 1;
+    const ys = tagList.map((t) => edgeOf(t)[1]);
+    // Seen from above the floors lie on each other: the tags keep their distance.
+    const mid = ys.reduce((s, y) => s + y, 0) / ys.length;
+    const at = [...ys];
+    for (let i = 1; i < at.length; i++) at[i] = Math.max(at[i]!, at[i - 1]! + h + 6);
+    const shift = mid - at.reduce((s, y) => s + y, 0) / at.length;
+    const x = Math.max(safe.x + 8, edge - wide - 46);
+    let d = "";
+    tagList.forEach((t, i) => {
+      const y = Math.min(safe.y + safe.h - h / 2 - (at.length - 1 - i) * (h + 6), Math.max(safe.y + h / 2 + i * (h + 6), at[i]! + shift));
+      t.el.style.transform = `translate(${x.toFixed(1)}px, ${(y - h / 2).toFixed(1)}px)`;
+      tagRects.push([x, y - h / 2, x + t.width, y + h / 2]);
+      if (stackShare(view.zoom) > 0.5 && depth < 0.5) {
+        const [ex, ey] = edgeOf(t);
+        const from = x + t.width + 5;
+        d += `M${from.toFixed(1)},${y.toFixed(1)}L${Math.max(from, ex - 16).toFixed(1)},${y.toFixed(1)}L${(ex - 2).toFixed(1)},${ey.toFixed(1)}`;
+      }
+    });
+    leaders.setAttribute("d", d);
+  }
+
+  /** The veiled floor under a screen point that the floor being read leaves free. */
+  function floorAt(sx: number, sy: number): number | null {
+    if (!floors || depth > 0.5 || stackShare(view.zoom) < 0.5) return null;
+    const pr = currentProjection();
+    const { bedRadius: R, floorHeight: h } = params();
+    const inside = (i: number) => Math.hypot(...planAt(pr, sx, sy, (i - level) * h)) < R;
+    if (inside(level)) return null;
+    const order = floors.floors.map((_, i) => i).sort((a, b) => Math.abs(a - level) - Math.abs(b - level));
+    return order.find(inside) ?? null;
   }
 
   function screenOfNode(id: string): { x: number; y: number } | null {
@@ -651,8 +982,10 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     if (reduced()) veil = 1;
     lensNodes = new Set(leavesIn(r.id).map((l) => l.node));
     // Roots: this region's runners, from its trunk base along the corridors to every hub it shares, drawn in full.
-    const mineRunners = (rhizome?.runners ?? []).filter((x) => x.region === r.id);
-    lensHubs = new Set(mineRunners.map((x) => x.hub));
+    // In the metro these are the lines that stop under it: they stay lit, the others step back.
+    const mineRunners = metro ? [] : runners().runners.filter((x) => x.region === r.id);
+    const stops = new Set(metro?.stations.filter((s) => s.region === r.id).map((s) => s.id));
+    lensHubs = new Set(metro ? metro.lines.filter((l) => l.stations.some((s) => stops.has(s))).map((l) => l.id) : mineRunners.map((x) => x.hub));
     const g = -layout.params.trunk + 0.4;
     const lines = mineRunners.map((x) => x.points.map((q): [number, number, number] => [q[0], g, q[1]]));
     if (lines.length) {
@@ -730,8 +1063,9 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
         kind: "title",
         id: r.id,
         at: [r.heart.c[0], 0, r.heart.c[1]],
-        ground: [r.c[0], -layout.params.trunk, r.c[1]],
-        groundRoom: r.r,
+        ...(metro?.titles[r.id]
+          ? { ground: [metro.titles[r.id]!.at[0], -layout.params.trunk, metro.titles[r.id]!.at[1]] as [number, number, number], groundRoom: metro.titles[r.id]!.r }
+          : { ground: [r.c[0], -layout.params.trunk, r.c[1]] as [number, number, number], groundRoom: r.r }),
         size: r.titleSize,
         room: r.heart.r,
         need: 0,
@@ -787,6 +1121,10 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
       const h = b.base + b.block.roofHeight;
       labels.push({ el, kind: "building", id: b.id, tuft: b.tuft, at: [b.block.c[0], h, b.block.c[1]], size: b.labelSize, room: 0, need: b.labelZoom, area: { poly: b.block.roof, h } });
     }
+    if (metro && rails) {
+      metroLabels(base);
+      return;
+    }
     const placed = new Map((rhizome?.hubs ?? []).map((h) => [h.id, h]));
     for (const h of under?.hubs ?? []) {
       const hub = placed.get(h.id)!;
@@ -796,6 +1134,129 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
       labelLayer.appendChild(el);
       labels.push({ el, kind: "hub", id: h.id, at: h.at, size: measure(hub.label, "hub"), room: 0, need: 0, dot: h.r, weight: hub.weight });
     }
+  }
+
+  /** Names below ground: every line at one of its stations in the line's colour, and every station. */
+  function metroLabels(base: string) {
+    if (!metro || !rails) return;
+    const { y, r, colors } = rails;
+    const at = new Map(metro.stations.map((s) => [s.id, s]));
+    const ways = (q: Vec2): Vec2[] =>
+      metro!.tunnels.flatMap((t): Vec2[] => {
+        const from = Math.hypot(t.a[0] - q[0], t.a[1] - q[1]) < 1e-6 ? t.b : Math.hypot(t.b[0] - q[0], t.b[1] - q[1]) < 1e-6 ? t.a : null;
+        if (!from) return [];
+        const l = Math.hypot(from[0] - q[0], from[1] - q[1]);
+        return [[(from[0] - q[0]) / l, (from[1] - q[1]) / l]];
+      });
+    const spotOf = new Map(metro.stations.map((s) => [s.id, { at: [s.at[0], y, s.at[1]] as [number, number, number], busy: ways(s.at) }]));
+    const reach = (s: { bar: [Vec2, Vec2] }) => r + Math.hypot(s.bar[0][0] - s.bar[1][0], s.bar[0][1] - s.bar[1][1]) / 2;
+    for (const l of metro.lines) {
+      const el = document.createElement("div");
+      el.dataset.line = l.id;
+      const color = colors.get(l.id)!;
+      const lum = new THREE.Color(color).getHSL({ h: 0, s: 0, l: 0 }).l;
+      el.style.cssText = `${base};font:${theme.fonts.hub};line-height:16px;letter-spacing:.04em;color:${lum > 0.66 ? theme.ink : "#fff"};background:${color};padding:1px 8px;border-radius:5px;opacity:0`;
+      el.textContent = l.label;
+      labelLayer.appendChild(el);
+      // Ends first, then the stops in between.
+      const ids = [l.stations[0]!, l.stations[l.stations.length - 1]!, ...l.stations.slice(1, -1)];
+      labels.push({ el, kind: "hub", id: l.id, at: spotOf.get(ids[0]!)!.at, size: { ...measure(l.label, "hub"), height: 18 }, room: 0, need: 0, dot: r, weight: l.links, spots: ids.map((id) => spotOf.get(id)!) });
+    }
+    for (const s of metro.stations) {
+      if (!s.label || !at.has(s.id)) continue;
+      const el = document.createElement("div");
+      el.dataset.station = s.id;
+      const halo = `0 0 3px ${theme.footprint}`;
+      el.style.cssText = `${base};font:${theme.fonts.topic};line-height:14px;letter-spacing:.04em;color:${theme.ink};text-shadow:${halo},${halo},${halo},${halo};opacity:0`;
+      el.textContent = s.label;
+      labelLayer.appendChild(el);
+      labels.push({ el, kind: "station", id: s.id, at: spotOf.get(s.id)!.at, size: { width: measure(s.label, "topic").width - 4, height: 15 }, room: 0, need: 0, dot: reach(s), weight: s.links, spots: [spotOf.get(s.id)!] });
+    }
+  }
+
+  /**
+   * Places the names of the metro: lines first, then stations, heaviest first. A name takes the side of its station
+   * where no track leaves, never lies on a title, a station or another name, and stays hidden rather than do so.
+   */
+  function placeMetroLabels(pr: Projection, taken: Rect[]) {
+    const below = depth > 0.6 && !morph;
+    const inLens = Boolean(lensCrown) && !morph && !below;
+    const safe = safeRect(screen);
+    const lensPoly = inLens ? ccw((layout?.regions.find((r) => r.id === focus)?.poly ?? []).map((q) => toScreen(pr, q[0], 0, q[1]))) : null;
+    const lit = below ? litLines() : null;
+    const free = labels.filter((l) => l.kind === "hub" || l.kind === "station").sort((a, b) => Number(a.kind === "station") - Number(b.kind === "station") || (b.weight ?? 0) - (a.weight ?? 0) || (a.id < b.id ? -1 : 1));
+    const show = (l: Label) => (below ? l.kind === "station" || !lit || lit.has(l.id) : inLens && l.kind === "hub" && Boolean(lensHubs?.has(l.id)));
+    if (below)
+      for (const l of free) {
+        if (l.kind !== "station") continue;
+        const [x, y] = toScreen(pr, l.at[0], l.at[1], l.at[2]);
+        const r = Math.min(l.dot ?? 1, 2) * pr.z;
+        taken.push([x - r, y - r, x + r, y + r]);
+      }
+    const o = toScreen(pr, 0, 0, 0);
+    for (const l of free) {
+      let found: { c: Rect; spot: number; side: number } | null = null;
+      if (show(l)) {
+        const w = l.size.width;
+        const h = l.size.height;
+        const off = (l.dot ?? 1) * pr.z + 4;
+        const spots = l.spots!;
+        const order = spots.map((_, i) => i);
+        if (l.spot !== undefined && l.spot < order.length) order.unshift(...order.splice(l.spot, 1));
+        for (const i of order) {
+          const { at, busy } = spots[i]!;
+          const [x, y] = toScreen(pr, at[0], at[1], at[2]);
+          if (x < safe.x || x > safe.x + safe.w || y < safe.y || y > safe.y + safe.h) continue;
+          const ways = busy.map((d) => {
+            const s = toScreen(pr, d[0], 0, d[1]);
+            const n = Math.hypot(s[0] - o[0], s[1] - o[1]) || 1;
+            return [(s[0] - o[0]) / n, (s[1] - o[1]) / n];
+          });
+          const k = Math.SQRT1_2 * off;
+          const sides: [Rect, number, number][] = [
+            [rectAt(x + off + w / 2, y, w, h), 1, 0],
+            [rectAt(x - off - w / 2, y, w, h), -1, 0],
+            [rectAt(x, y - off - h / 2, w, h), 0, -1],
+            [rectAt(x, y + off + h / 2, w, h), 0, 1],
+            [rectAt(x + k + w / 2, y - k - h / 2, w, h), 0.8, -0.6],
+            [rectAt(x + k + w / 2, y + k + h / 2, w, h), 0.8, 0.6],
+            [rectAt(x - k - w / 2, y - k - h / 2, w, h), -0.8, -0.6],
+            [rectAt(x - k - w / 2, y + k + h / 2, w, h), -0.8, 0.6],
+          ];
+          const cost = sides.map(([, dx, dy], s) => Math.max(-1, ...ways.map((q) => q[0]! * dx + q[1]! * dy)) - (l.side === s && l.spot === i ? 0.5 : 0) + s * 0.01);
+          for (const s of cost.map((_, j) => j).sort((a, b) => cost[a]! - cost[b]!)) {
+            const c = sides[s]![0];
+            if (c[0] < safe.x || c[1] < safe.y || c[2] > safe.x + safe.w || c[3] > safe.y + safe.h) continue;
+            if (taken.some((t) => overlaps(c, t))) continue;
+            if (lensPoly && lensPoly.length >= 3 && ([[c[0], c[1]], [c[2], c[1]], [c[0], c[3]], [c[2], c[3]], [(c[0] + c[2]) / 2, (c[1] + c[3]) / 2]] as Vec2[]).some((q) => contains(lensPoly, q))) continue;
+            found = { c, spot: i, side: s };
+            break;
+          }
+          if (found) break;
+        }
+      }
+      if (found) {
+        const { c } = found;
+        taken.push(c);
+        [l.spot, l.side] = [found.spot, found.side];
+        l.el.style.transform = `translate(${((c[0] + c[2]) / 2).toFixed(1)}px, ${((c[1] + c[3]) / 2).toFixed(1)}px) translate(-50%, -50%)`;
+      } else l.spot = l.side = undefined;
+      l.el.style.transitionProperty = found ? "opacity" : "none";
+      l.el.style.opacity = found ? "1" : "0";
+    }
+  }
+
+  /** The lines in full colour: the hovered one, the selected one, those a selected node is linked to, or those that stop under the lens. */
+  function litLines(): Set<string> | null {
+    if (!metro) return null;
+    const known = (id: string | null | undefined) => Boolean(id && metro!.lines.some((l) => l.id === id));
+    if (hover?.type === "hub" && known(hover.id)) return new Set([hover.id]);
+    if (known(selected)) return new Set([selected!]);
+    if (selected) {
+      const mine = (neighbours.get(selected) ?? []).filter(known);
+      if (mine.length) return new Set(mine);
+    }
+    return lensHubs && lensCrown ? lensHubs : null;
   }
 
   function hitCounts(): Map<string, number> | null {
@@ -827,10 +1288,10 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     const cut = shown ? new Set(shown.regions.filter((r) => r.title).map((r) => r.id)) : null;
     // Below the middle of the dial the titles move to the trunk bases on the ground, on a paper pill.
     const below = depth > 0.5;
-    const taken: Rect[] = [];
+    const taken: Rect[] = [...tagRects];
     const muted = `#${new THREE.Color(theme.ink).lerp(new THREE.Color(theme.paper), 0.4).getHexString()}`;
     for (const l of labels) {
-      if (l.kind === "hub") continue;
+      if (l.kind === "hub" || l.kind === "station") continue;
       let at = l.at;
       let room = l.room;
       let show = true;
@@ -862,7 +1323,9 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
         // A title with a reading list under it shrinks back to its base size when the list needs the room.
         if (lensList && l.id === focus && scale > 1 && !listFits(size.width * scale, size.height * scale, room * pr.z)) scale = 1;
         // Below ground, and behind the lens's veil, a title sits on a paper pill so nothing shows through it.
-        l.el.style.background = below || away ? theme.paper : "";
+        const open = below && Boolean(metro);
+        l.el.style.background = (below && !open) || away ? theme.paper : "";
+        l.el.style.textShadow = open ? `0 0 4px ${theme.footprint},0 0 4px ${theme.footprint},0 0 4px ${theme.footprint}` : "";
         l.el.style.borderRadius = below || away ? "10px" : "";
         const w = size.width * scale;
         const h = size.height * scale;
@@ -882,12 +1345,14 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
         const sr = safeRect(screen);
         const w = (size.width * scale) / 2;
         const h = (size.height * scale) / 2;
+        if (tagRects.some((t) => overlaps([x - w, y - h, x + w, y + h], t))) show = false;
         if (x - w < sr.x || x + w > sr.x + sr.w || y - h < sr.y || y + h > sr.y + sr.h) show = false;
       }
       l.el.style.opacity = show ? (away && l.kind !== "title" ? "0.45" : "1") : "0";
       if (l.kind === "title") l.el.style.color = away ? muted : theme.ink;
     }
-    placeHubLabels(pr, taken);
+    if (metro) placeMetroLabels(pr, taken);
+    else placeHubLabels(pr, taken);
   }
 
   /**
@@ -1059,6 +1524,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
   function paintLeaves() {
     // During a morph the old leaves shrink to nothing first, then the new ones regrow at their slots.
     const elapsed = morph ? performance.now() - morph.start : Infinity;
+    rails?.paint(litLines(), depth, veil);
     const set = morph?.old ?? leaves;
     if (!set) return;
     const scaleOf = morph?.old ? () => Math.max(0, 1 - elapsed / MORPH.shrink) : morph ? (ref: LeafRef) => regrowOf(elapsed, ref.node.rank ?? 0.5) : () => 1;
@@ -1106,9 +1572,14 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
   // ---------------------------------------------------------------- depth and link routes
   /** Depth dial (6.3): the canopy fades, footprint outlines and full-colour runners come up. */
   function applyDepth() {
+    // Over the metro the canopy goes altogether: the map is a picture of its own. Over the runners a hint of it stays.
     const d = depth;
-    const fade = (m: THREE.Material, cap = 1) => {
-      const o = Math.min(cap, 1 - 0.93 * d);
+    const gone = metro ? 1 : 0.93;
+    const hint = metro ? 0 : 0.03;
+    const front = solid();
+    const fade = (m: THREE.Material, cap = front) => {
+      const o = Math.min(cap, 1 - gone * d);
+      m.visible = o > 0.004;
       m.transparent = o < 0.999;
       m.opacity = o;
       m.depthWrite = !m.transparent;
@@ -1122,23 +1593,33 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     // of dark lines around the one region that is open.
     // Without a lens the veil is 0, or on its way there from a lens that has just closed.
     if (lensGone && veil === 0) dropLensGone();
-    const veiled = 1 - (1 - VEIL) * veil;
+    const veiled = (1 - (1 - VEIL) * veil) * front;
     // A veil casts no shadow: only what is solid does. Its shadow goes as the veil comes, not in one frame.
     if (crowns) {
-      fadeCrown(crowns, Math.min(veiled, 1 - 0.93 * d), ORDER.crowns, 1 - veil);
+      fadeCrown(crowns, Math.min(veiled, 1 - gone * d), ORDER.crowns, (1 - veil) * (floors ? Math.max(0, 1 - Math.abs(shownLevel - level)) : 1) * (metro ? 1 - depth : 1));
       crowns.lines.renderOrder = ORDER.lines;
-      crowns.lines.material.opacity = (0.16 * (1 - d) + 0.03 * d) * veiled;
+      crowns.lines.material.opacity = (0.16 * (1 - d) + hint * d) * veiled;
     }
-    if (ground) tintTrunks(ground.trunks, lensRegion ?? lensGone?.region ?? null, QUIET * veil, theme.ground);
+    if (ground) {
+      tintTrunks(ground.trunks, lensRegion ?? lensGone?.region ?? null, QUIET * veil, theme.ground);
+      // The trunks stand on the stations: they go with the canopy, so nothing stands in front of the map.
+      const t = ground.trunks.material;
+      const o = metro ? 1 - depth : 1;
+      if (t.transparent !== o < 0.999) t.needsUpdate = true;
+      t.transparent = o < 0.999;
+      t.opacity = o;
+      ground.trunks.visible = o > 0.004;
+    }
+    rails?.paint(litLines(), depth, veil);
     if (lensCrown) {
-      fadeCrown(lensCrown, 1 - 0.93 * d, ORDER.lens);
+      fadeCrown(lensCrown, Math.min(front, 1 - gone * d), ORDER.lens);
       lensCrown.lines.renderOrder = ORDER.lines;
-      lensCrown.lines.material.opacity = 0.16 * (1 - d) + 0.03 * d;
+      lensCrown.lines.material.opacity = 0.16 * (1 - d) + hint * d;
     }
     if (lensGone) {
-      fadeCrown(lensGone.crown, Math.min(veil, 1 - 0.93 * d), ORDER.lens, veil);
+      fadeCrown(lensGone.crown, Math.min(veil, 1 - gone * d), ORDER.lens, veil);
       lensGone.crown.lines.renderOrder = ORDER.lines;
-      lensGone.crown.lines.material.opacity = (0.16 * (1 - d) + 0.03 * d) * veil;
+      lensGone.crown.lines.material.opacity = (0.16 * (1 - d) + hint * d) * veil;
     }
     for (const set of [leaves, morph?.old]) {
       if (!set) continue;
@@ -1148,8 +1629,8 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     // Below the middle of the dial the canopy is a veil: routes are drawn over it, so they never disappear behind it.
     routes?.traverse((o) => {
       const m = (o as THREE.Mesh).material as THREE.Material | undefined;
-      if (m) m.depthTest = d <= 0.5;
-      o.renderOrder = d > 0.5 ? 10 : 0;
+      if (m) m.depthTest = d <= 0.5 && !floors;
+      o.renderOrder = d > 0.5 || floors ? 10 : 0;
     });
     if (under) {
       under.footLines.material.opacity = 0.3 * d;
@@ -1169,6 +1650,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
       applyDepth();
     }
     opts.onDepthChange?.(depthTarget);
+    if (floors) buildTags();
     schedule();
   }
 
@@ -1196,6 +1678,16 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     };
   }
 
+  /** Where a node on another floor is, seen from the floor being read. */
+  function threadTo(id: string): [number, number, number] | null {
+    const f = floors?.floorOf.get(id);
+    if (!floors || !layout || f === undefined || f === level) return null;
+    elsewhere.of === floors || (elsewhere = { of: floors, nodes: new Map(floors.floors.flatMap((l) => [...l.tufts, ...l.buildings].flatMap((t) => t.leaves.map((lf) => [lf.node, lf] as const)))) });
+    const lf = elsewhere.nodes.get(id);
+    return lf ? [lf.p[0], lf.y + (f - level) * layout.params.floorHeight, lf.p[1]] : null;
+  }
+  let elsewhere: { of: FloorsLayout | null; nodes: Map<string, LeafLayout> } = { of: null, nodes: new Map() };
+
   /** Links of the selected node drawn as routes: leaf, branch, trunk, corridor, trunk, branch, leaf (6.3). */
   function buildRoutes() {
     if (routes) {
@@ -1209,11 +1701,17 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     if (!from) return;
     const g = -layout.params.trunk + 0.35;
     const lines: [number, number, number][][] = [];
+    const threads: [number, number, number][][] = [];
     for (const other of (neighbours.get(selected) ?? []).slice(0, 40)) {
       // A leaf the time dial has not grown yet has no route either.
       if (!grown(nodes.get(other))) continue;
       const to = wayDown(other);
-      if (!to) continue;
+      if (!to) {
+        // On another floor: a straight thread through the storeys.
+        const up = threadTo(other);
+        if (up) threads.push([from.leaf, up]);
+        continue;
+      }
       if (to.region === from.region) {
         lines.push([from.leaf, from.stations[0]!, from.stations[1]!, to.stations[0]!, to.leaf]);
         continue;
@@ -1223,8 +1721,9 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
       const mid = path.slice(1, -1).map((q): [number, number, number] => [q[0], g, q[1]]);
       lines.push([from.leaf, ...from.stations, ...mid, ...[...to.stations].reverse(), to.leaf]);
     }
-    if (!lines.length) return;
-    routes = routeBuffers(lines, theme.accent);
+    if (!lines.length && !threads.length) return;
+    routes = lines.length ? routeBuffers(lines, theme.accent) : new THREE.Group();
+    if (threads.length) routes.add(routeBuffers(threads, theme.accent, 0.16));
     routes.visible = !morph;
     world.add(routes);
     applyDepth();
@@ -1250,6 +1749,8 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
   function outline(item: TreeItem, pr: Projection): Vec2[] | null {
     if (!layout) return null;
     if (item.type === "hub") {
+      // A metro line is marked by its colour: the others step back.
+      if (metro) return null;
       const h = under?.hubs.find((x) => x.id === item.id);
       if (!h) return null;
       const [x, y] = toScreen(pr, h.at[0], h.at[1], h.at[2]);
@@ -1335,7 +1836,21 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
       // Below ground the hubs come first: nearest dot within the picking radius.
       let best: string | null = null;
       let bestD = Infinity;
-      for (const h of under.hubs) {
+      const floor = metro ? planAt(pr, sx, sy, -layout.params.trunk) : null;
+      if (metro && rails && floor) {
+        // The nearest line within the picking radius.
+        for (const l of metro.lines) {
+          for (let i = 1; i < l.points.length; i++) {
+            const [a, b] = [l.points[i - 1]!, l.points[i]!];
+            const dx = b[0] - a[0];
+            const dy = b[1] - a[1];
+            const t = Math.min(1, Math.max(0, ((floor[0] - a[0]) * dx + (floor[1] - a[1]) * dy) / (dx * dx + dy * dy || 1)));
+            const d = (Math.hypot(floor[0] - a[0] - dx * t, floor[1] - a[1] - dy * t) - l.width / 2) * pr.z;
+            if (d < (touch ? 16 : 6) && d < bestD) [best, bestD] = [l.id, d];
+          }
+        }
+        if (best) return { type: "hub", id: best };
+      } else for (const h of under.hubs) {
         const [x, y] = toScreen(pr, h.at[0], h.at[1], h.at[2]);
         const d = Math.hypot(x - sx, y - sy) - h.r * pr.z;
         if (d < (touch ? 22 : 14) && d < bestD) [best, bestD] = [h.id, d];
@@ -1354,6 +1869,11 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
           if (d < leafD) [leaf, leafD] = [{ id: lf.node, region: t.region }, d];
         }
       if (leaf) return { type: "node", ...leaf };
+      if (floor) {
+        // Over the metro there is no canopy to point at: the footprint under the pointer is the region.
+        const r = layout.regions.find((x) => contains(x.poly, floor));
+        return r ? { type: "tuft", id: "", region: r.id } : null;
+      }
     }
     const q = toPlan(pr, sx, sy);
     for (const t of layout.tufts) {
@@ -1388,14 +1908,18 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
     selected = id;
     treeItem = null;
     opts.onSelect?.({ type: "hub", id });
-    const h = rhizome?.hubs.find((x) => x.id === id);
+    const h = opts.hubs?.find((x) => x.id === id);
     if (h) live.textContent = strings.hubSummary(h.label, h.regions.length);
-    buildRoutes();
+    // A hub without a line of its own gets one while it is selected.
+    if (metro?.bundled.includes(id)) rebuild();
+    else buildRoutes();
     paintLeaves();
   }
 
   /** A fallen leaf lies under the canopy: selecting one takes the view below ground, so nothing selected is hidden. */
   function uncover(id: string | null) {
+    const f = id ? floors?.floorOf.get(id) : undefined;
+    if (f !== undefined && f !== level) setFloor(f);
     if (id && nodes.get(id)?.state === "fallen" && depthTarget <= 0.5) setDepth(1);
   }
 
@@ -1453,9 +1977,11 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
       const rx = Math.max(r.titleSize.width / 2 + 8, (block / (2 * Math.cos(p.maxTilt))) * 1.25);
       const forList = rx / (r.heart.r * z1);
       // Aimed a little below the heart, so the screen shows its crowns and the ground under them.
-      if (forList > zoom) return viewOn(at, screen, p, r.heart.c[0], -p.trunk * 0.3, r.heart.c[1], Math.min(LENS_ZOOM * 1.5, forList));
+      if (forList > zoom) return viewOn(at, screen, p, r.heart.c[0], -(p.stand ?? p.trunk) * 0.3, r.heart.c[1], Math.min(LENS_ZOOM * 1.5, forList));
     }
-    return viewOn(at, screen, p, r.c[0], -p.trunk * 0.35, r.c[1], zoom);
+    // Below ground the footprint itself is what the camera looks at.
+    const h = metro && depthTarget > 0.5 ? -p.trunk : -(p.stand ?? p.trunk) * 0.35;
+    return viewOn(at, { ...screen, dive: metro && depthTarget > 0.5 ? 1 : 0 }, p, r.c[0], h, r.c[1], zoom);
   }
 
   function announce(item: TreeItem) {
@@ -1483,6 +2009,8 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
 
   function fly(id: string) {
     if (!layout) return;
+    const f = floors?.floorOf.get(id);
+    if (f !== undefined && f !== level) setFloor(f);
     // A node flies to what carries it: its building when it sits on one, else its tuft.
     const on = carrierOf(id);
     const b = on?.building ?? layout.buildings.find((x) => x.id === id) ?? null;
@@ -1612,6 +2140,12 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
           : hit?.type === "heart"
             ? { type: "region", id: hit.region }
             : null;
+    const f = hit ? null : floorAt(x, y);
+    if (f !== hoverFloor) {
+      hoverFloor = f;
+      canvas.style.cursor = f === null ? "" : "pointer";
+      schedule();
+    }
     if (next?.id === hover?.id && next?.type === hover?.type) return;
     hover = next;
     canvas.style.cursor = next ? "pointer" : "";
@@ -1622,6 +2156,11 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
   function click(x: number, y: number, touch: boolean) {
     const hit = pick(x, y, touch);
     if (!hit) {
+      const f = floorAt(x, y);
+      if (f !== null) {
+        setFloor(f);
+        return;
+      }
       select(null);
       return;
     }
@@ -1679,6 +2218,16 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
         break;
       case "d":
         setDepth(depthTarget > 0.5 ? 0 : 1);
+        break;
+      case "PageUp":
+        if (!floors) handled = false;
+        else if (depthTarget > 0.5) setDepth(0);
+        else setFloor(level + 1);
+        break;
+      case "PageDown":
+        if (!floors) handled = false;
+        else if (level > 0 && depthTarget <= 0.5) setFloor(level - 1);
+        else if (opts.hubs?.length) setDepth(1);
         break;
       case "Escape":
         escape();
@@ -1758,6 +2307,15 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
       const repaint = Boolean(next.nodes && next.nodes !== prev.nodes && (!next.regions || next.regions === prev.regions) && samePlaces(prev.nodes, next.nodes));
       if ((next.regions && next.regions !== prev.regions) || (next.nodes && next.nodes !== prev.nodes && !repaint) || (next.params && JSON.stringify(next.params) !== JSON.stringify(prev.params)))
         needLayout = true;
+      // Floors are compared by content, like params: a new array with the same floors per render changes nothing.
+      const floorsChanged = "floors" in next && JSON.stringify(next.floors ?? null) !== JSON.stringify(prev.floors ?? null);
+      if (floorsChanged) needLayout = true;
+      else opts.floors = prev.floors;
+      if (!("floor" in next)) opts.floor = prev.floor;
+      if (("underground" in next && next.underground !== prev.underground) || ("metroLines" in next && next.metroLines !== prev.metroLines)) {
+        metroMade = [];
+        needLayout = true;
+      }
       if (next.links && next.links !== prev.links) {
         neighbours = linkNeighbours(opts.links ?? []);
         needBuild = true;
@@ -1767,12 +2325,15 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
         time = next.time ?? null;
         if (selected && nodes.has(selected) && !grown(nodes.get(selected))) select(null);
         else buildRoutes();
+        paintVeils();
         paintLeaves();
       }
       if ("depth" in next && next.depth !== undefined && clamp01(next.depth) !== depthTarget) {
         // A controlled dial (a slider) moves the view directly; only the `d` key animates.
+        const under = depthTarget > 0.5;
         depthTarget = depth = clamp01(next.depth);
         applyDepth();
+        if (floors && under !== depthTarget > 0.5) buildTags();
       }
       const inset = opts.inset ?? { top: 0, right: 0, bottom: 0, left: 0 };
       if ("inset" in next && JSON.stringify(inset) !== JSON.stringify(screen.inset)) {
@@ -1798,15 +2359,20 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
         // New links in the same call: their routes are drawn before the leaves are painted.
         if (needBuild) buildRoutes();
         recolour(prev.nodes);
+        if (needBuild && metro) rebuild();
       } else if (needBuild) {
-        buildRoutes();
+        if (metro) rebuild();
+        else buildRoutes();
         paintLeaves();
       }
+      if (floors && "floor" in next && next.floor != null && floorIndex(next.floor) !== level) setFloor(floorIndex(next.floor), false);
+      if (highlightChanged) paintVeils();
       if (focusMoved) setTarget(lensView());
       if ("selected" in next && (next.selected ?? null) !== selected) {
         selected = next.selected ?? null;
         uncover(selected);
-        buildRoutes();
+        if (selected && metro?.bundled.includes(selected)) rebuild();
+        else buildRoutes();
         paintLeaves();
       }
       if (next.view && !sameView(next.view, target)) setTarget(next.view);
@@ -1825,8 +2391,17 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
       if (restFrame?.layout !== layout) restFrame = { layout, frame: frameOf(layout) };
       return restFrame.frame;
     },
+    get floor() {
+      return floors ? (opts.floors?.[level]?.id ?? null) : null;
+    },
+    get floors() {
+      return floors;
+    },
+    get metro() {
+      return metro;
+    },
     get rhizome() {
-      return rhizome;
+      return layout ? runners() : null;
     },
     get view() {
       return target;
@@ -1866,6 +2441,7 @@ export function createCanopy(container: HTMLElement, initial: CanopyOptions): Ca
       if (resizeTimer) clearTimeout(resizeTimer);
       ro?.disconnect();
       if (world) disposeObject(world);
+      for (const v of veils) disposeObject(v.group);
       renderer.dispose();
       root.remove();
     },

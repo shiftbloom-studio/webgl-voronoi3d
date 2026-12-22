@@ -6,6 +6,8 @@ export { seeded } from "./random.js";
 
 export { DEFAULT_PARAMS, layoutCanopy, overviewZoom, regionNeighbours, resolveParams } from "./core/layout.js";
 export { type CorridorGraph, type PlacedHub, type RhizomeLayout, type Strand, corridorGraph, routeRhizome } from "./core/rhizome.js";
+export { type FloorsLayout, layoutFloors } from "./core/floors.js";
+export { type MetroLayout, type MetroLine, type MetroOptions, type MetroStation, type MetroTunnel, routeMetro } from "./core/metro.js";
 export { MORPH, bloomEase, cubicBezier, regrowOf, searchBoost } from "./core/motion.js";
 export { type CanopyFrame, type FrameBuilding, type FrameRegion, type FrameTuft, frameOf, interpolateLayout, layoutAt } from "./core/morph.js";
 export { type CheckView, type Violation, type ViolationKind, checkFrame, checkGuarantees, defaultViews, leafRing, titleScale } from "./core/check.js";

@@ -117,17 +117,31 @@ import { Voronoi3D } from "@shiftbloom-studio/webgl-voronoi3d/react";
   highlight={searchHits} // Set or Map of node ids
   inset={{ top: 0, right: 360, bottom: 0, left: 0 }}
   renderTooltip={(hit) => <Tip id={hit.id} />}
-  ref={handle} // { flyTo, resetView, setView, screenOf, checkGuarantees, layout, frame, rhizome, view }
+  ref={handle} // { flyTo, resetView, setView, screenOf, checkGuarantees, layout, frame, floor, floors, metro, rhizome, view }
 />;
 ```
 
 A layout starts cold on every page load, and other sizes can put a region somewhere else. To keep the map people know, store what `onSitesChange` gives you (region id to place) and pass it back as `sites` on the next visit.
 
-In the lens the camera moves in on the focused region and tilts as far as the guarantees allow. The region takes room by what it holds (a handful of notes takes less than a full topic tree), stays solid while the other regions turn into a veil, and shows its roots: its runners along the corridors to every hub it shares, with the hubs named. Its heart lists its most important notes (by `rank`, as many as fit under the title; hover one to find its leaf, click it to select it); on a small screen the camera moves in on the heart until the first three fit. `rhizome.runners` gives each runner whole, from trunk base to hub. Opening or leaving the lens, and a new search, morph the canopy: cells and crowns move through valid frames (600 ms; a jump with reduced motion), leaves shrink away and regrow at their new slots. Pass `highlight` as a `Map` of node id to weight and the regions with hits grow (`searchBoost`, no region beyond 40 % of the shares); a `Set` only dims.
+In the lens the camera moves in on the focused region and tilts as far as the guarantees allow. The region takes room by what it holds (a handful of notes takes less than a full topic tree), stays solid while the other regions turn into a veil, and shows its roots: the metro lines that stop under it stay lit, with their names (with `underground="runners"` its runners along the corridors to every hub it shares, with the hubs named). Its heart lists its most important notes (by `rank`, as many as fit under the title; hover one to find its leaf, click it to select it); on a small screen the camera moves in on the heart until the first three fit. `rhizome.runners` gives each runner whole, from trunk base to hub. Opening or leaving the lens, and a new search, morph the canopy: cells and crowns move through valid frames (600 ms; a jump with reduced motion), leaves shrink away and regrow at their new slots. Pass `highlight` as a `Map` of node id to weight and the regions with hits grow (`searchBoost`, no region beyond 40 % of the shares); a `Set` only dims.
+
+## Floors
+
+Pass `floors` (`{ id, label, caption?, captions? }`, lowest first) and name one on each node (`floor`), and the canopy becomes a stack to flip through. What a floor means is up to your data, for example single notes at the bottom, summaries above them and key statements on top.
+
+```tsx
+<Voronoi3D regions={regions} nodes={nodes} floors={floors} floor={floor} onFloorChange={setFloor} />
+```
+
+Every floor stands on the same plan, laid out from all nodes together, so a region or topic keeps its place from floor to floor and an open lens stays open on it. One floor is solid at a time. The others are a veil: floors above are painted behind the solid one, so they never cover anything on it, and the guarantees hold on each floor. The switch beside the stack (a row at the bottom where there is no room) names every floor and the way below ground; PageUp and PageDown, or a click on a veil, turn the floors too. Selecting a node draws threads to the nodes it is linked to on other floors. A node that names no known floor lies on the lowest one. `layoutFloors` gives the same layouts without a renderer, `params.floorHeight` sets the distance between floors.
 
 ## Below ground
 
-Pass `hubs` (things several regions share, `{ id, label, weight?, regions }`) and `links` (`{ source, target }` between node or hub ids). `routeRhizome` places each hub on a junction of the corridors between regions and routes its runners along those corridors, so the network is planar and shared stretches bundle into one thicker strand; hubs that find no free junction are listed in `dropped`. The depth dial (`depth` 0 to 1, `d` on the canvas) fades the canopy and brings up the footprints, the runners and the hub names; below the middle titles move to the trunk bases. Hub names go through a greedy solver and stay hidden rather than overlap anything. Selecting a node draws its links as routes: down its branch and trunk, along the corridors, up the other trunk.
+Pass `hubs` (things several regions share, `{ id, label, weight?, color?, regions }`) and `links` (`{ source, target }` between node or hub ids). Below ground they are a metro map. A line is a hub, a station is a topic it touches, and the width of a line grows with the number of links it stands for. Lines run in eight directions and share tunnels as parallel bundles. The heaviest 14 hubs get a line of their own (`metroLines`), and a selected hub always does; the links of all others run in the grey tunnels, whose width grows with them, so 100,000 links make a wider tunnel and not another line. Hovering or selecting a line, or a node linked to it, dims the rest. Hubs that touch fewer than two stations have nothing to connect and are listed in `handle.metro.dropped`. `routeMetro` does the routing without a renderer.
+
+The depth dial (`depth` 0 to 1, `d` on the canvas) fades the canopy and brings up the map.
+
+`underground="runners"` draws the earlier network instead: `routeRhizome` places each hub on a junction of the corridors between regions and routes its runners along those corridors, so the network is planar and shared stretches bundle into one thicker strand; hubs that find no free junction are listed in `dropped`. The depth dial brings up the footprints, the runners and the hub names; below the middle titles move to the trunk bases. Hub names go through a greedy solver and stay hidden rather than overlap anything. Selecting a node draws its links as routes: down its branch and trunk, along the corridors, up the other trunk.
 
 Nodes with `state: "fallen"` (replaced, superseded) lie flat on the ground inside their region's footprint, as leaf litter; below ground they stay solid and can be picked. The time dial (`time`) hides every node whose `t` is above the cut. The layout does not change with it, so nothing moves while scrubbing.
 
@@ -140,7 +154,7 @@ The component fills its parent. Every stateful prop works controlled (value plus
 
 Without React, `createCanopy(container, options)` from `@shiftbloom-studio/webgl-voronoi3d/three` takes the same options and returns the same handle plus `update(options)` and `dispose()`.
 
-Controls: drag to turn and tilt, wheel or pinch to zoom at the pointer, right drag or shift drag to pan, click a title to open the lens on its region (again, or Esc, to close it), click a leaf to select it, double click to fly to a topic or a building; below ground, click a hub to select it. Keys on the canvas: `+` `-` zoom, `q` `e` turn, `r` `f` tilt, `0` reset, `d` depth, arrows step to the neighbouring region, Enter opens it. The canvas is hidden from assistive technology; an outline tree (regions, topics, buildings, nodes) with WAI-ARIA tree keys mirrors it and drives the lens and the selection (`showOutline` shows it as a panel). The view renders only on input or while it settles.
+Controls: drag to turn and tilt, wheel or pinch to zoom at the pointer, right drag or shift drag to pan, click a title to open the lens on its region (again, or Esc, to close it), click a leaf to select it, double click to fly to a topic or a building; below ground, click a line or its name to select its hub. Keys on the canvas: `+` `-` zoom, `q` `e` turn, `r` `f` tilt, `0` reset, `d` depth, PageUp and PageDown turn the floors, arrows step to the neighbouring region, Enter opens it. The canvas is hidden from assistive technology; an outline tree (regions, topics, buildings, nodes) with WAI-ARIA tree keys mirrors it and drives the lens and the selection (`showOutline` shows it as a panel). The view renders only on input or while it settles.
 
 ## Development
 
@@ -148,7 +162,7 @@ Controls: drag to turn and tilt, wheel or pinch to zoom at the pointer, right dr
 nvm use
 npm ci
 npm run check
-npm run playground    # sample grove with a city at http://localhost:5178 (?vanilla=1 plain renderer, ?city=0 no buildings, ?big=1 5000 notes, ?forms=1 one building of each form, ?dense=1 a large district with long names)
+npm run playground    # sample grove with a city at http://localhost:5178 (?vanilla=1 plain renderer, ?city=0 no buildings, ?big=1 5000 notes, ?forms=1 one building of each form, ?dense=1 a large district with long names, ?floors=1 three floors over a metro, ?floors=big the same with 5500 nodes and 100000 links, ?under=runners the earlier network)
 npm run test:browser  # mounts the component in Chromium and checks the guarantees after drag, zoom, lens and search (PW_PORT moves the port)
 ```
 

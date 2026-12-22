@@ -29,10 +29,10 @@ export function safeSize(viewport: Viewport): { width: number; height: number } 
 }
 
 /** Zoom (px per world unit) at which the whole grove (canopy and ground) fits the safe viewport at a given tilt. */
-export function fitZoom(viewport: Viewport, tilt: number, p: Pick<Params, "bedRadius" | "trunk">): number {
+export function fitZoom(viewport: Viewport, tilt: number, p: Pick<Params, "bedRadius" | "trunk" | "stack">): number {
   const { width, height } = safeSize(viewport);
   const w = 2 * p.bedRadius * 1.03;
-  const h = (2 * p.bedRadius * Math.cos(tilt) + (p.trunk + 4) * Math.sin(tilt)) * 1.03;
+  const h = (2 * p.bedRadius * Math.cos(tilt) + (p.trunk + (p.stack ?? 0) + 4) * Math.sin(tilt)) * 1.03;
   return Math.min(width / w, height / h);
 }
 
@@ -42,7 +42,7 @@ export function labelDiscPx(w: number, h: number, tilt: number): number {
 }
 
 /** World radius of the disc a w x h px label needs at every permitted view, at `zoomFactor` x the overview zoom. */
-export function labelDisc(w: number, h: number, viewport: Viewport, zoomFactor: number, p: Pick<Params, "bedRadius" | "trunk" | "maxTilt">): number {
+export function labelDisc(w: number, h: number, viewport: Viewport, zoomFactor: number, p: Pick<Params, "bedRadius" | "trunk" | "maxTilt" | "stack">): number {
   let worst = 0;
   for (let i = 0; i <= 13; i++) {
     const tilt = (p.maxTilt * i) / 13;

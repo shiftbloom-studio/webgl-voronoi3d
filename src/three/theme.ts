@@ -18,6 +18,8 @@ export interface Theme {
   footprint: string;
   /** Hubs seen from above, through the gaps (they turn to ink below ground). */
   hubFaint: string;
+  /** Colours of the metro lines below ground, heaviest line first; they repeat when there are more lines. A hub's own `color` wins. */
+  lines: string[];
   /** Default leaf colour for nodes without `color`. */
   leaf: string;
   /** Ridge roofs of buildings. Default: the skirt tinted with the runner colour. */
@@ -66,6 +68,12 @@ export interface Strings {
   hubSummary: (label: string, regions: number) => string;
   /** The outline tree's group of hubs below ground. */
   belowGround: string;
+  /** Below the name of the underground in the floor switch. */
+  linkCount: (n: number) => string;
+  /** Accessible name of the floor switch. */
+  floors: string;
+  /** Spoken when another floor is opened. */
+  floorSummary: (label: string, count: number) => string;
 }
 
 export const DEFAULT_THEME: Theme = {
@@ -81,6 +89,7 @@ export const DEFAULT_THEME: Theme = {
   ground: "#EFE7E2",
   footprint: "#E7DDD7",
   hubFaint: "#C9B7B3",
+  lines: ["#C81040", "#1F7A78", "#D08A1E", "#2F5FA8", "#6B7F2A", "#7C5CC4", "#FF7A59", "#4FA3C7", "#8A5A3C", "#5B2A45", "#E05A9B", "#3E8E5A", "#A8962F", "#4A4347"],
   leaf: "#FF8FAB",
   light: { sky: "#ffffff", ground: "#dfeae5", skyIntensity: 1.5, sun: "#fffaf4", sunIntensity: 2.1, shadow: 0.15 },
   fonts: {
@@ -103,6 +112,9 @@ export const DEFAULT_STRINGS: Strings = {
   overview: "Overview",
   hubSummary: (label, regions) => `${label}, shared by ${regions} ${regions === 1 ? "region" : "regions"}`,
   belowGround: "Below ground",
+  linkCount: (n) => `${n.toLocaleString("en")} ${n === 1 ? "link" : "links"}`,
+  floors: "Floors",
+  floorSummary: (label, count) => `${label}: ${count} ${count === 1 ? "item" : "items"}`,
 };
 
 /** A long title breaks once, at the hyphen or space nearest its middle: a narrower title asks for a much smaller table. */

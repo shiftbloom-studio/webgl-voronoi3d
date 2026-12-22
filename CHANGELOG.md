@@ -1,5 +1,22 @@
 # @shiftbloom-studio/webgl-voronoi3d
 
+## 0.6.0
+
+### Minor Changes
+
+- Floors: pass `floors` and name one on each node (`floor`), and the canopy becomes a stack to flip through (`floor`, `onFloorChange`, PageUp and PageDown). Every floor stands on the same plan, one is solid, the others are a veil.
+- **Changed look if you pass `hubs`:** below ground is now a metro map instead of the network of runners, without any change in your code. A line is a hub, stations lie under the topics it touches, and shared tunnels carry everything else, so it stays readable with 100,000 links. An open lens lights the lines that stop under it instead of drawing its runners. Hubs that touch fewer than two stations are not drawn; `metro.dropped` lists them. To keep the earlier network, set `underground="runners"`. Without `hubs` and `floors` nothing changes.
+
+  `metroLines` sets how many hubs get a line and `HubInput.color` their colour.
+
+- Regions can keep their place from one visit to the next. `onSitesChange` hands you the places of the overview, and passing them back as `sites` starts the next one from there, so a region is found where it was, also when sizes changed or a region joined. Without `sites` nothing changes.
+
+### Patch Changes
+
+- The React entry carries `"use client"`, so a server component in Next.js can render `<Voronoi3D>` directly.
+
+- Graphics memory is freed when the view is built again (a lens, a search, another floor) and on `dispose()`. The buffers of instanced meshes used to stay.
+
 ## 0.5.0
 
 ### Minor Changes
@@ -25,15 +42,10 @@
 ### Minor Changes
 
 - 1cf0744: The lens opens and closes in one movement. Until now two layouts with different regions could not be blended, and the canopy was cut from one to the other at the halfway point of the morph. Now a region that only one of the two layouts draws shrinks to nothing where it stands, or grows from nothing there, while the others take or give the room; its title stays until its heart gets too small for it. A region whose topics change takes them in and lets them go on the way, and regions that change places go around each other instead of passing through. `interpolateLayout` and `layoutAt` do this for any two layouts, and a frame on a large grove takes a few milliseconds. A frame marks such a region with `untitled` once its title is not drawn, and `checkFrame` does not ask it for one. New `frame` on the canopy and on the React handle gives the frame that is on screen; outside a morph it is made once per layout.
-  
   Closing the lens goes back to the overview as it was laid out before the lens opened: titles no longer move and regions no longer change places. This needs the same `regions`, `nodes`, `params` and `measure` objects as when the overview was made; with new ones the overview is laid out again, as before.
-  
   Changed: in a crowded grove, sizes in the overview follow what a region holds, not how long its name is. When the overview with whole titles would fold regions into the group, a long title (more than 12 characters) on a region that holds little is cut short there, with an ellipsis, so a nearly empty region with a long name is no longer among the largest. `RegionLayout.title` and `FrameRegion.title` carry the short text, and `titleSize` and the heart are sized for it: a renderer that draws `layoutCanopy` output itself should draw `title ?? label`. A grove with room keeps every title whole, as before. The region in the lens always has its whole title, and the renderer shows the whole name wherever its heart has room for it (zoomed in, for example).
-  
   Changed: when `previous` is passed and the overview's regions do not all fit in the places they had there (where a lens left them), the overview is laid out again from fresh places before any region is folded. A host that passes `previous` can get a different overview than before, with fewer regions folded.
-  
   In an opened district every quarter has a name. A region's own notes next to quarters with buildings used to land in an unnamed tuft; they now get a quarter named "other" (new optional `LayoutOptions.rest` and `Strings.rest` to rename it), or join a quarter of that name if the region has one. In such a region the names of plain topics may also go on two lines, as quarter names with buildings already did.
-  
   The note lines under an opened region's title are as long as its heart is wide where each line is drawn, instead of being cut at a fixed width. While a region is open, the trunks and branches of the other regions step back toward the colour of the ground, and the veil over them settles in instead of cutting in.
 
 ## 0.2.1
@@ -47,11 +59,8 @@
 ### Minor Changes
 
 - 6fe177c: The city level: a region whose parent is a topic becomes a building on that topic's table, and its nodes are leaves on the building. A building is a house, a row of houses, a hall, a stepped block or a tower, picked by its node count or set with the new optional `RegionInput.form`. Every face keeps the crown slope, so nothing can hide anything else, and `checkGuarantees` and `checkFrame` cover plots, buildings and their names. A grove without such regions is laid out as before, and its lens camera is the same.
-  
   Building names show on their roofs from their `labelZoom` on, and earlier where they fit as the view is now. Names of buildings, and of quarters that carry buildings, go on two lines when that needs less room. The plaza for a quarter's name takes at most a quarter of its table, and in the lens at most `params.plazaShare`. On a district with buildings the lens camera may move in further than on plain topics when names need it and the screen has room. The outline tree gets a third level, hover gives a `CanopyHit` of type `"building"` (with `region` and `quarter`), a double click flies to a building, and labels carry `data-topic` and `data-building`.
-  
   What existing code has to know:
-  
   - `Params` has four more required fields: `gapBlock`, `blockHeight`, `buildingZoom` and `plazaShare`. The `params` option stays partial; only code that builds a whole `Params` by hand has to add them.
   - `CanopyLayout.buildings` and `CanopyFrame.buildings` are required. `checkGuarantees`, `checkFrame` and `interpolateLayout` read them, so a layout or frame kept from 0.1 cannot be passed to them; lay it out again. `TuftLayout` gains optional `city` and `labelLines`, `LeafLayout` optional `building`, `Facet` optional fields for the faces of blocks.
   - `LabelRole` gains `"building"`, so a custom `measure` is called with it. `Theme.fonts.building` is optional and defaults to the topic font you set (without one, the default topic font one step smaller). Indexing `theme.fonts` with a `LabelRole` now gives `string | undefined`.
@@ -59,7 +68,6 @@
   - New exports from the package root: `BUILDING_FORMS`, `formFor`, and the types `BuildingForm`, `Block`, `BlockCap`, `BlockRect`, `FaceLook`, `BuildingLayout`, `CityLayout`, `PlazaLayout` and `FrameBuilding`.
   - A search hit on a crowded building (the narrow tiers of a tower) is drawn as large as a usual leaf, so it can be found.
   - The React tooltip flips to the other side of the pointer at the right and bottom edge instead of being cut.
-  
   Fix: `flyTo` on a node opens the lens on the node's top-level region. It used to pass the topic's id to `onFocusChange`, which closed the lens again.
 - 1b7573e: The lens shows more: the camera moves in and tilts, the region grows by what it holds, the other regions turn into a veil, the focused region's runners to the hubs it shares are drawn along the corridors with the hubs named, and its heart lists its most important notes (hover finds the leaf, click selects it). `RhizomeLayout.runners` gives each runner whole.
 
