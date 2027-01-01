@@ -3,7 +3,7 @@
 // The city level in the browser: buildings on the sample grove's quarters, their names, picking, the outline
 // tree's third level, the morph, and the large grove.
 
-import { type Page, expect, test } from "@playwright/test";
+import { type Page, expect, test } from "./fixtures.js";
 
 const violations = (page: Page) => page.evaluate(() => window.__canopy!.checkGuarantees());
 const ready = async (page: Page, url = "/?motion=0") => {
