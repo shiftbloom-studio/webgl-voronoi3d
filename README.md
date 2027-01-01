@@ -2,7 +2,7 @@
 
 Explore large graphs as named 3D Voronoi territories in WebGL. Related nodes gather into territories, each territory gets a name and a cell, and no cell or label is ever hidden behind another.
 
-> Early development. The core layout engine, the three.js renderer, the React component, the lens morph, the rhizome layer, the time dial and the city level are in.
+> In the package: the core layout engine, the three.js renderer, the React component, the lens morph, the rhizome layer, the time dial and the city level.
 
 ## Install
 
