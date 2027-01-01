@@ -14,7 +14,8 @@ export default defineConfig({
     trace: "off",
     launchOptions: {
       // Software WebGL, so the test runs on machines without a GPU.
-      args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
+      // No hinting, so text is equally wide on every machine.
+      args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--font-render-hinting=none"],
       ...(process.env.PW_CHROMIUM_PATH ? { executablePath: process.env.PW_CHROMIUM_PATH } : {}),
     },
   },
