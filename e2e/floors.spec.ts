@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./fixtures.js";
 
 test("floors turn by key, switch and prop, and nothing is hidden on any of them", async ({ page }) => {
   const errors: string[] = [];

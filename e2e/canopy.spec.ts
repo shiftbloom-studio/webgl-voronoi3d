@@ -2,7 +2,7 @@
 //
 // Mounts the React component in the playground and checks the guarantees after every kind of input.
 
-import { type Page, expect, test } from "@playwright/test";
+import { type Page, expect, test } from "./fixtures.js";
 
 const violations = (page: Page) => page.evaluate(() => window.__canopy!.checkGuarantees());
 
@@ -489,7 +489,7 @@ test("a long title on a region that holds little is cut short in the overview, a
   // A long title breaks onto two lines; joined again, it reads as the name it stands for.
   const titles = () => page.evaluate(() => [...document.querySelectorAll<HTMLElement>("[aria-hidden=true] > div > b")].map((b) => (b.textContent ?? "").replace(/-\n/g, "-").replace(/\n/g, " ")));
   const cut = await page.evaluate(() => window.__canopy!.layout!.regions.filter((r) => r.title).map((r) => ({ id: r.id, label: r.label, title: r.title! })));
-  // Which names are cut depends on the fonts of the machine; several of this grove's are twenty letters long.
+  // Several of this grove's names are twenty letters long.
   expect(cut.length).toBeGreaterThan(2);
   for (const r of cut) {
     expect(r.title.endsWith("…")).toBe(true);
